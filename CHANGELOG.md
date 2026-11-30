@@ -3,6 +3,10 @@
 What changed in each release of getFran AdBlock, newest first. The popup shows the same list under
 **What's new**, and the Monday release of fresh filter lists adds its own line here.
 
+## 1.0.12 — 2026-11-30
+
+- Filter lists of 2026-11-30 (AdGuard DNR rulesets 5.0.20261130004406, AdGuard Scriptlets 2.6.0, and the YouTube rules of AdGuard Base and uBlock Origin as of that day).
+
 ## 1.0.11 — 2026-11-23
 
 - The popup has a **What's new** tab with this changelog. A dot on the tab marks the first time you open the
