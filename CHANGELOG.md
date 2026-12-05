@@ -3,6 +3,15 @@
 What changed in each release of getFran AdBlock, newest first. The popup shows the same list under
 **What's new**, and the Monday release of fresh filter lists adds its own line here.
 
+## 1.0.13 — 2026-12-05
+
+- Twitch: since early December Twitch serves a midroll to every backup stream at once, so there is often no
+  ad-free stream to switch to and the picture freezes until the ads end. That part is not solved yet, here or in
+  any other blocker. What this release fixes is what came after it: the stream no longer stalls for another 7 to
+  17 seconds, or restarts, when such a break ends.
+- Twitch: the picture-by-picture stream that Twitch itself requests before a midroll is now tried as a last
+  resort, at 360p, when every other backup carries the ad.
+
 ## 1.0.12 — 2026-11-30
 
 - Filter lists of 2026-11-30 (AdGuard DNR rulesets 5.0.20261130004406, AdGuard Scriptlets 2.6.0, and the YouTube rules of AdGuard Base and uBlock Origin as of that day).

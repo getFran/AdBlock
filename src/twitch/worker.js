@@ -21,7 +21,9 @@
 //
 // Purple's settings are fixed at its defaults of 2026-10-10 (docs/feat.md) except the backup order, which is the one
 // decided for this project on 2026-10-15: site, popout, frontpage, mobile_web, embed, then autoplay (platform android,
-// 360p) as the last resort. Not in the chain: picture-by-picture (360p only). Not ported: pause/play at the break
+// 360p) as the last resort, and since 2026-12-05 picture-by-picture (360p) after it, its master the one the page
+// itself asks for before a midroll (Purple's app.controller.ts onChannelPicture; left out here until autoplay stopped
+// coming back clean). Not ported: pause/play at the break
 // edges (Purple's pausePlayOnBreaks, off by default), the reload after a break (reloadAfterAd, off), the popout token
 // for the page's own request (forcePopoutToken) and the whitelist. No settings, no UI.
 //
@@ -44,7 +46,11 @@
 //     the other five that landed 0 to 290 ms later, left 5 min 20 s of it);
 //   - and a player that has been given nothing since its master (the first poll of a load or of a reload) never gets
 //     blank segments: the blank is an init segment with no samples, and a player with nothing appended does not start
-//     nor poll again. With nothing clean it gets the page's playlist as it came, ad and all, and the next poll swaps.
+//     nor poll again. With nothing clean it gets the page's playlist as it came, ad and all, and the next poll swaps;
+//   - and a player that sat through a pod on the page's own playlist (blank segments, since 2026-12 the usual case:
+//     the midroll reaches every token of the viewer at once) stays on it once live segments follow the pod, and keeps
+//     the page's numbers when the break ends: a backup that comes back clean at that point, or the page renumbered to
+//     the live count, both read below what the player holds, and it either restarted or waited 7 to 17 s.
 // Diagnostics: console under [AdBlock/twitch:worker], and window.__adblockTwitch on the page (events, breaks, log).
 
 (function (scope) {
@@ -74,6 +80,17 @@
   // `ads@1080p60` in 32 of 34 rounds, the other 2 being rounds where the whole web pool was still clean, while
   // autoplay was clean in all 34. A token created while an ad is running joins it unless it is a preview type.
   const platformOf = (type) => (type === LOW_QUALITY_TYPE ? 'android' : 'web');
+  // 2026-12-05: since about the 1st a stitched midroll reaches every token of the viewer at once, autoplay included
+  // (32 of 34 midrolls from the 4th to the 5th on five channels: `autoplay=ads@360p` from the first round to the last,
+  // the player on blank segments for the whole pod; the same in vaft, video-swap-new and Purple that week, and on an
+  // affected account Purple's site@android and picture-by-picture@android of its 2.8.1 came with ads too). The other
+  // preview type is the stream the Twitch player itself shows in a corner while a midroll plays: the page asks for
+  // its master 3 to 14 s before most midrolls, and Purple keeps that master as a backup. Here it was answered empty
+  // and dropped. It is the second low-quality last resort, after autoplay: 360p, never pinned. NOT VERIFIED on an
+  // affected account when written: the break's `verdicts` in the record say what it answered
+  const PICTURE_TYPE = 'picture-by-picture';
+  const LOW_QUALITY_TYPES = [LOW_QUALITY_TYPE, PICTURE_TYPE];
+  const isLowQuality = (type) => LOW_QUALITY_TYPES.includes(type);
   // F-10 had 5 s for a type whose backup had ads; with five web types that each come back with ads within seconds of a
   // fresh token, 5 s left the pool empty 5 times in one 84 s break (esportmaniacos, 2026-10-16) and the player went to
   // 360p each time. A fresh token is ready in 0.3 s: 2 s is enough to let it answer
@@ -156,6 +173,7 @@
     lastDelivered: null, // the text of that playlist, the reference when the page's own playlist comes back
     pageShift: 0, // what the page's own MEDIA-SEQUENCE gets so that it continues the last delivery after a break, until the next master
     pageLive: false, // the page's playlists carry EXT-X-TWITCH-LIVE-SEQUENCE: pageShift comes from it and every backup numbers alike
+    liveAhead: 0, // how far the numbers the player holds run ahead of the live stream's own count (a pod sat through on the page's playlist), until the next master
     lastBackup: null, // { text, at, quality, source } of the last same-quality backup delivered, for HOLD_MS
     adState: 'idle', // ad-break.ts: idle | ad | recovering
     endedAt: 0,
@@ -217,6 +235,7 @@
           blankAnswered: state.blankAnswered,
           delivered: state.delivered,
           pageShift: state.pageShift,
+          liveAhead: state.liveAhead,
           recent: state.recent,
         },
       });
@@ -441,7 +460,10 @@
       }
     }
     const detected = detectAds(text);
-    return { classes: [...classes], stitched, rollType, podLength, segments, adSegments: detected.adSegments.length, cls: detected.class, mediaSequence: mediaSequence(lines) };
+    // segments listed after the last ad segment: since 2026-11-19 Twitch keeps the whole pod listed and adds the live
+    // content under it, so a count above 0 means the pod is over for this session
+    const liveAfterAds = detected.adSegments.length ? Math.max(0, segments - 1 - detected.adSegments[detected.adSegments.length - 1]) : 0;
+    return { classes: [...classes], stitched, rollType, podLength, segments, adSegments: detected.adSegments.length, liveAfterAds, cls: detected.class, mediaSequence: mediaSequence(lines) };
   }
 
   // --- sequence numbers against date-time (sequence.ts) -------------------------------------------------
@@ -826,7 +848,7 @@
         log('backup ' + type + ': master without variants (' + master.replace(/\s+/g, ' ').slice(0, 100) + ')');
         return;
       }
-      state.backups.set(type, { variants, token: tokenFlags(access.token), at: Date.now() });
+      state.backups.set(type, { variants, token: tokenFlags(access.token), at: Date.now(), origin: 'token' });
       log('backup ' + type + ': master ready in ' + (Date.now() - started) + ' ms, variants ' + variants.map((v) => v.name).join('/'));
     } catch (e) {
       log('backup ' + type + ': token or master failed: ' + String((e && e.message) || e).slice(0, 160));
@@ -875,11 +897,11 @@
 
   // --- the player (player.ts) --------------------------------------------------------------------------
 
-  // F-09 + F-10: the pinned type first, autoplay last
+  // F-09 + F-10: the pinned type first, the 360p types last (autoplay, then picture-by-picture)
   function backupPlayerTypes() {
     const pinned = state.pinnedType && BACKUP_TYPES.includes(state.pinnedType) ? state.pinnedType : null;
     const ordered = pinned ? [pinned, ...BACKUP_TYPES.filter((type) => type !== pinned)] : BACKUP_TYPES.slice();
-    return [...ordered, LOW_QUALITY_TYPE];
+    return [...ordered, ...LOW_QUALITY_TYPES];
   }
 
   // F-11: the variant of the player's master the polled playlist belongs to, else the quality name
@@ -895,13 +917,16 @@
     post({ adblock: 'play' });
   }
 
+  // `label` is the type as the logs and the record name it: picture-by-picture(page) while its master is the one the
+  // page asked for itself, the bare type for a master from a token of ours
   async function fetchBackup(type, target) {
     const master = state.backups.get(type);
-    if (!master) return { type, data: null, dump: [], contaminated: false, verdict: 'no-master' };
+    const label = type + (master && master.origin === 'page' ? '(page)' : '');
+    if (!master) return { type, label, data: null, dump: [], contaminated: false, verdict: 'no-master' };
     const variant = pickVariant(master.variants, target);
     if (!variant) {
       state.backups.delete(type);
-      return { type, data: null, dump: [], contaminated: false, verdict: 'no-variant' };
+      return { type, label, data: null, dump: [], contaminated: false, verdict: 'no-variant' };
     }
     let text;
     try {
@@ -910,15 +935,15 @@
       text = await response.text();
     } catch (e) {
       state.backups.delete(type);
-      return { type, data: null, dump: [], contaminated: false, verdict: 'error', detail: String((e && e.message) || e).slice(0, 100), variant };
+      return { type, label, data: null, dump: [], contaminated: false, verdict: 'error', detail: String((e && e.message) || e).slice(0, 100), variant };
     }
-    remember('backup:' + type, variant.url, text);
+    remember('backup:' + label, variant.url, text);
     if (!isCleanBackup(text)) {
       // T-204: a backup announcing its own break is dropped like one with ads; its live segments still serve the merge
       state.backups.delete(type);
-      return { type, data: null, dump: [text], contaminated: true, verdict: detectAds(text).class === 'SSAI' ? 'ads' : 'announced', variant };
+      return { type, label, data: null, dump: [text], contaminated: true, verdict: detectAds(text).class === 'SSAI' ? 'ads' : 'announced', variant };
     }
-    return { type, data: text, dump: [text], contaminated: false, verdict: 'clean', variant };
+    return { type, label, data: text, dump: [text], contaminated: false, verdict: 'clean', variant };
   }
 
   // F-09, F-10: a type that gave no clean backup gets a new token; one whose backup had ad segments is left out for a
@@ -927,6 +952,13 @@
     if (!backup.data) createStreamAccess(backup.type);
     for (const text of backup.dump) dump.push(text);
     if (backup.verdict === 'ads') state.contaminatedUntil.set(backup.type, Date.now() + CONTAMINATED_MS);
+    // what each type answered over the break, kept with it: the log of a record does not always reach back to the
+    // break, and which types still come back clean is the question since the pod reaches every token (2026-12)
+    const b = state.break;
+    if (b) {
+      const tally = (b.verdicts[backup.label] = b.verdicts[backup.label] || {});
+      tally[backup.verdict] = (tally[backup.verdict] || 0) + 1;
+    }
   }
 
   // F-23: the backup gets the numbers the page's playlist gives the same date-time; one shift per variant and break
@@ -936,9 +968,10 @@
     if (shift == null) {
       // with the page numbered by LIVE-SEQUENCE, a backup that carries it needs no date-time (its own shift is 0 on
       // every token seen); the date-time alignment stays for playlists without the tag
+      // plus what the player's numbers run ahead of that count after a pod it sat through on the page's playlist
       const live = state.pageLive ? liveShift(backup) : null;
       const reference = live == null ? state.pageSequence || sequenceReference(main, true) : null;
-      const computed = live != null ? live : reference ? sequenceShift(backup, reference) : null;
+      const computed = live != null ? live + state.liveAhead : reference ? sequenceShift(backup, reference) : null;
       if (computed == null) return { text: backup, shift: null };
       shift = computed;
       state.sequenceShifts.set(key, shift);
@@ -955,7 +988,7 @@
   }
 
   function useBackup(backup, aligned, source) {
-    if (backup.type !== LOW_QUALITY_TYPE) state.pinnedType = backup.type;
+    if (!isLowQuality(backup.type)) state.pinnedType = backup.type;
     const b = state.break;
     const quality = backup.variant ? backup.variant.name : '?';
     // the variant the player polls right now, kept with every entry: a break's `quality` is the one it began with, and
@@ -972,7 +1005,7 @@
       emit('backupUsed', { playerType: backup.type, quality, player, shift: aligned.shift });
     }
     state.source = source;
-    if (backup.type !== LOW_QUALITY_TYPE) state.lastBackup = { text: aligned.text, at: Date.now(), quality, source };
+    if (!isLowQuality(backup.type)) state.lastBackup = { text: aligned.text, at: Date.now(), quality, source };
     return aligned.text;
   }
 
@@ -1042,7 +1075,9 @@
       blankListed: 0,
       held: 0,
       passed: 0,
+      tail: 0, // polls served from the page's own playlist because live segments already followed the pod
       backups: [],
+      verdicts: {}, // type -> { clean, ads, announced, no-master... }: what each backup type answered
     };
     log('AD BREAK' + (resumed ? ' (again)' : '') + ' in the player playlist: roll=' + (summary.rollType || '?') + ' pod=' + (summary.podLength || '?') + ' adSegments=' + summary.adSegments + '/' + summary.segments + ' seq=' + summary.mediaSequence + ' quality=' + (state.quality || '?'));
     post({ adblock: 'break', info: { ...state.break } });
@@ -1092,13 +1127,30 @@
   // page playlist without ad segments: during a stitched break the window is pinned at the pod (its MEDIA-SEQUENCE
   // stops while the tag goes on), and the shift read before it still gives the pod's first number the one of the
   // segment it replaced, which is what the merge and the blank segments need
+  //
+  // Unless the last playlist given was the page's own. Since 2026-12 the usual break has no clean backup (the midroll
+  // reaches every token of the viewer at once), so the player sits through the pod on the page's playlist, blank
+  // segments and all, and then plays the live content Twitch lists under the pod: it holds this session's numbers,
+  // which the pod has pushed ahead of the live count (46 numbers for a pod during which the stream moved 37, reventxz
+  // 2026-12-05), and the next page playlist continues them exactly (4667 -> 4668). Renumbered to the live count it
+  // read 8 below what the player held, and the player waited those 8 segments: 7 and 16 s of buffering after the two
+  // breaks of that morning, ended by the guardian's pause/play. So the page's numbers stay, and the gap goes to
+  // liveAhead, which every backup gets on top of its own count from then on
   function followLiveSequence(text) {
-    const shift = liveShift(text);
-    if (shift == null) return;
+    const live = liveShift(text);
+    if (live == null) return;
     state.pageLive = true;
     if (detectAds(text).class === 'SSAI') return;
+    const shift = live + state.liveAhead;
     if (shift === state.pageShift) return;
     const extra = shift - state.pageShift;
+    if (state.delivered && state.delivered.source === MAIN_SOURCE) {
+      state.liveAhead -= extra;
+      state.sequenceShifts.clear();
+      log('page playlist keeps its numbers after a break on its own playlist (newest ' + (newestNumber(text) + state.pageShift) + '; ' + (extra < 0 ? -extra + ' ahead of' : extra + ' behind') + ' the live count, ' + state.liveAhead + ' in all)');
+      emit('pageKept', { ahead: -extra, total: state.liveAhead });
+      return;
+    }
     state.pageShift = shift;
     if (state.pageSequence) state.pageSequence = { ...state.pageSequence, sequence: state.pageSequence.sequence + extra };
     log('page playlist numbered ' + (extra > 0 ? '+' : '') + extra + ' by LIVE-SEQUENCE (newest ' + newestNumber(text) + ' -> ' + (newestNumber(text) + shift) + '; offset now ' + (shift > 0 ? '+' : '') + shift + ')');
@@ -1159,6 +1211,21 @@
     if (b) b.polls++;
     emit('adDetected', { adSegments: summary.adSegments, segments: summary.segments });
 
+    if (summary.liveAfterAds > 0 && state.delivered && state.delivered.source === MAIN_SOURCE) {
+      // the pod is over for this session (live segments follow it) and the player is on the page's own playlists: it
+      // is already playing that live content, on this session's numbers. It stays here until Twitch drops the pod from
+      // the playlist. A backup that turns clean now numbers below what the player holds by what the pod added, and
+      // F-24 restarted a player that was playing (2026-12-04, esportmaniacos: 3839 -> 3831, nine breaks of eleven)
+      if (b) {
+        if (!b.tail) {
+          log('live segments follow the pod (' + summary.liveAfterAds + ') and the player is on the page playlist: it stays on it, no backup asked');
+          emit('pageTail', { liveAfterAds: summary.liveAfterAds });
+        }
+        b.tail = (b.tail || 0) + 1;
+      }
+      return servePage(text, url, []);
+    }
+
     const waited = await awaitBackupMasters(FIRST_BACKUP_WAIT_MS);
     if (waited != null) {
       log('no backup master yet: waited ' + waited + ' ms for the tokens in flight, ' + state.backups.size + ' master(s) ready');
@@ -1179,9 +1246,10 @@
     for (const round of rounds) {
       const backups = await Promise.all(round.map((type) => fetchBackup(type, target)));
       for (const backup of backups) noteBackup(backup, dump);
-      log('backups: ' + backups.map((x) => x.type + '=' + x.verdict + (x.variant ? '@' + x.variant.name : '') + (x.detail ? '(' + x.detail + ')' : '')).join('  '));
+      log('backups: ' + backups.map((x) => x.label + '=' + x.verdict + (x.variant ? '@' + x.variant.name : '') + (x.detail ? '(' + x.detail + ')' : '')).join('  '));
       for (const backup of backups) {
-        if (backup.type === LOW_QUALITY_TYPE) {
+        if (isLowQuality(backup.type)) {
+          // the first clean one in the chain's order: autoplay, then picture-by-picture
           if (backup.data && !low) low = backup;
           continue;
         }
@@ -1228,8 +1296,12 @@
       const aligned = alignSequence(low.data, low.variant, text);
       return useBackup(low, aligned, source);
     }
+    return servePage(text, url, dump);
+  }
 
-    // no clean backup: the page's playlist with ad segments replaced by time (F-13), the rest answered blank (F-14)
+  // no clean backup: the page's playlist with ad segments replaced by time (F-13), the rest answered blank (F-14)
+  function servePage(text, url, dump) {
+    const b = state.break;
     const merged = mergeWithBackups([text, ...dump]);
     if (merged.replaced) emit('segmentsReplaced', { count: merged.replaced });
     if (!merged.remaining.length) {
@@ -1308,6 +1380,7 @@
       state.lastDelivered = null;
       state.pageShift = 0;
       state.pageLive = false;
+      state.liveAhead = 0;
       prewarmBackups('channel load');
     } catch (e) {
       log('master handling failed: ' + ((e && e.stack) || e));
@@ -1316,14 +1389,18 @@
   }
 
   // E10: the page's own picture-by-picture master, 3 to 14 s before most stitched midrolls (B-044): it brings the
-  // prewarm, and the mini player gets an empty answer, as in Purple
+  // prewarm, and the mini player gets an empty answer, as in Purple. And, as in Purple (onChannelPicture), the master
+  // itself is kept as the picture-by-picture backup: it is the stream Twitch means to show next to the ad
   async function onPbypMaster(input, init, url) {
     const response = await request(input, init);
     if (!response.ok) return response;
     try {
       const text = await response.text();
-      for (const variant of parseVariants(text)) state.pbypVariants.add(withoutQuery(variant.url));
-      log('picture-by-picture master requested by the page (answered empty): prewarming backups');
+      const variants = parseVariants(text);
+      for (const variant of variants) state.pbypVariants.add(withoutQuery(variant.url));
+      const channel = channelFromUsher(url);
+      if (variants.length && channel && channel === state.channel) state.backups.set(PICTURE_TYPE, { variants, token: tokenFlags(tokenFromUsherUrl(url) || ''), at: Date.now(), origin: 'page' });
+      log('picture-by-picture master requested by the page (answered empty' + (state.backups.get(PICTURE_TYPE) && state.backups.get(PICTURE_TYPE).origin === 'page' ? ', kept as a backup: ' + variants.map((v) => v.name).join('/') : '') + '): prewarming backups');
       post({ adblock: 'master', info: { channel: channelFromUsher(url), playerType: 'picture-by-picture', flags: tokenFlags(tokenFromUsherUrl(url) || ''), variants: [] } });
       prewarmBackups('picture-by-picture');
     } catch (e) {

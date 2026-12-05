@@ -78,6 +78,9 @@ Permissions: `declarativeNetRequest` (the blocking), `scripting` and `storage` (
   the dialog is built from, but YouTube changes this often. New releases bring the latest rules.
 - Twitch's stitched breaks only happen when Twitch inserts them; the swap has been verified on real breaks,
   but Twitch changes its player too.
+- Since early December 2026 Twitch serves a midroll to every stream of the viewer at once, the backups
+  included. When none of them is free of ads there is nothing to swap to: the ad is not shown, but the picture
+  freezes until the break ends, and then the stream goes on by itself. No blocker has a way around this yet.
 
 ## Development
 
