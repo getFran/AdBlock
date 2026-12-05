@@ -1,6 +1,6 @@
 ---
 name: pendientes
-description: Lo que quedó sin verificar o sin documentar al cerrar una sesión; se lee al abrir y se tacha al resolverse. Actualizado el 2026-12-05 (Twitch: la 1.0.13 preparada sin publicar, a la espera de los primeros cortes en la pestaña de Fran; YouTube en el PC del trabajo sigue abierto).
+description: Lo que quedó sin verificar o sin documentar al cerrar una sesión; se lee al abrir y se tacha al resolverse. Actualizado el 2026-12-05 por la tarde (Twitch: la 1.0.13 con la grabación del directo, sin publicar y a la espera de los primeros cortes en la pestaña de Fran; una pregunta abierta sobre los VOD de suscriptores; YouTube en el PC del trabajo sigue abierto).
 metadata:
   type: project
 ---
@@ -15,38 +15,49 @@ hacer él va marcado **(Fran)**.
 
 ## Pendiente a 2026-12-05
 
-T1. **(Fran) Recargar la extensión en `chrome://extensions`** (el `dist/` ya lleva el build del 2026-12-05) y F5 en
-   las pestañas de Twitch abiertas. Se cierra cuando el popup diga **1.0.13**.
+T1. **(Fran) Recargar la extensión en `chrome://extensions`** (el `dist/` lleva el build de la tarde del 2026-12-05,
+   con la grabación del directo) y F5 en las pestañas de Twitch abiertas. Se cierra cuando el popup diga **1.0.13**.
 
-T2. **Los primeros midrolls con la 1.0.13 en la pestaña de Fran.** Desde ~el 1 de diciembre el midroll llega a todos
-   los tokens y el player pasa el pod congelado (memoria `twitch-el-midroll-llega-a-todos-los-tokens`); eso sigue
-   igual. Lo que hay que leer en `npm run records -- --since=2026-12-05`:
-   - **el final del corte**: `pageKept` (o `pageRebased live` si hubo respaldo hasta el final), `tail=N`, y **ningún**
-     `stallRestart why=clock` ni `sequenceRestart` en los 30 s siguientes; en las muestras, sin tramo `paused` tras
-     volver el directo. Se cierra con tres cortes así. Si vuelve a pararse, lo primero son las playlists del registro:
-     `newest` de cada `delivered` alrededor del fin del corte, que no debe bajar.
-   - **`verdicts`**: qué contestó `picture-by-picture(page)` (el master que pide la propia página antes del midroll).
-     `clean` → hay fuente a 360p y el corte debería salir `swapped` con `picture-by-picture@360p` en la cadena en vez
-     de `blanked`; mirar entonces si lleva audio y cómo queda el cambio 1080p → 360p → 1080p. `ads` → no queda fuente
-     conocida, **se quita `picture-by-picture` de la cadena** y toca T4. La primera medida ya salió `ads` (pasada de
-     Playwright del 5, reventxz 12:03Z, sin sesión): la esperanza es poca.
+T2. **La grabación del directo en la pestaña de Fran** (memoria `twitch-la-grabacion-del-directo-como-fuente`). Está
+   vista en tres midrolls reales y diez cortes falsos, **todos en Playwright sin sesión, a 720p60 y con pods de 1-2
+   anuncios**. Falta lo suyo: con cuenta, a 1080p60 (segmentos de ~10 MB) y en pods de 4 a 7 anuncios (85-200 s). Cada
+   corte que sirve la grabación deja registro. En `npm run records -- --since=2026-12-05`:
+   - **bien**: `recording=N` igual a `polls`, `blanked=0`, `vodUsed` con `exact: true` y `again` de 10-16, `vodExit`
+     con `corrected` pequeño, `pageRebased live` al final, y en las muestras ni `paused` ni `ready<3` más allá de 1-2 s
+     en la entrada, la misma anchura todo el corte salvo un segmento a 480p al entrar con calidad automática;
+   - **mal y qué mirar**: `paused` largo en la entrada (¿el player no reprodujo el primer segmento? `buf` en las
+     muestras), `PlayerRecoverableError` (`Outside live window` = el fechado), parones cada 10 s (el colchón se acabó:
+     `buf`), `vodStale`/`vodBehind`, o un salto al volver (`vodExit`). Reproducir con
+     `node test/twitch-recording.mjs --twitch=<canal> --pin=1080p60`.
+   Se cierra con cinco cortes buenos en al menos dos canales; entonces se quita `recording N` de `breakFlaws`
+   (`src/twitch/page.js`) para que deje de caer un registro por corte.
 
-T3. **La 1.0.13 está en `main` sin publicar** (versión y entrada del changelog puestas; ni tag ni release). No se
-   publicó porque el arreglo del final del corte solo está visto en tests, en la reproducción con playlists grabadas y
-   en una pasada de Playwright sin sesión, y `picture-by-picture` es una hipótesis. Con T2 en verde:
-   `node scripts/publish.mjs <PAT>`. **Si llega el lunes antes**, la Action publicará la 1.0.14 con las listas y con
-   todo esto dentro; la entrada de la 1.0.13 se queda en el changelog aunque no exista esa release.
+T3. **La 1.0.13 está en `main` sin publicar** (versión y changelog puestos; ni tag ni release). Lleva la grabación del
+   directo activa también en el build de release. Con T2 en verde: `node scripts/publish.mjs <PAT>`. **Si llega el
+   lunes antes**, la Action publicará la 1.0.14 con las listas y con todo esto dentro (ya pasó con la 1.0.3); si en
+   los cortes de Fran del fin de semana va peor que antes, se avisa y se apaga antes del lunes (un `return null` al
+   principio de `serveVod`).
 
-T4. **Qué enseñar durante el pod si no hay fuente limpia** (decisión de Fran, sin tomar): hoy es la última imagen
-   congelada con el spinner de Twitch 80-150 s. Alternativas: un aviso encima del player que diga que es un corte de
-   anuncios y cuánto queda (cambio visual: se le enseña en local antes de subirlo), o dejar pasar el anuncio. Solo
-   tiene sentido plantearlo cuando T2 diga qué hace `picture-by-picture`.
+T4. **Los canales sin grabación siguen congelándose en el pod.** Dos casos: (a) el canal no archiva sus directos
+   (zeling): no hay nada que hacer con esta fuente; (b) el VOD es de suscriptores (esportmaniacos: usher 403). Para
+   (b) la ruta de CloudFront sale de `video.seekPreviewsURL` sin token. **Pregunta pendiente a Fran, cerrada (sí/no):**
+   ¿quiere que la extensión use esa ruta en los canales que restringen sus VOD? No se añade sin su sí. Para lo que ve
+   durante un pod sin fuente ya decidió: *"no quiero el aviso durante el corte"* (2026-12-05).
 
-T5. **La espera a los tokens de la 1.0.4 sigue sin verse en vivo** (`awaitBackupMasters`, `no backup master yet:
+T5. **`picture-by-picture` en la cadena**: `ads` en 4 de 4 midrolls reales sin sesión. Con la grabación delante solo
+   se llega a él en canales sin grabación. Leer `verdicts` en los cortes de Fran de esos canales: si también sale
+   `ads`, se quita (tipo, master de la página guardado, test y la línea del `CLAUDE.md`).
+
+T6. **La entrada cuesta 10-16 s de contenido repetido**, y es lo que hay con segmentos de 10 s (sin repetir serían
+   ~12 s de imagen parada: medido el 14:03Z). Si a Fran le molesta la repetición, la alternativa exacta es recortar el
+   primer segmento en el hook de `fetch` del worker (TS por paquetes, fMP4 por `moof`) y aceptar el parón; no
+   hacerlo sin que lo pida.
+
+T7. **La espera a los tokens de la 1.0.4 sigue sin verse en vivo** (`awaitBackupMasters`, `no backup master yet:
    waited N ms`): necesita un preroll cuya primera playlist llegue antes que cualquier master de respaldo. La otra
    mitad sí se vio el 2026-12-04 (teshrak 10:27Z): los seis tipos con anuncio en el primer poll, `passed=1`, el
-   player frío recibió la playlist con el anuncio en vez de blancos y arrancó solo a los 28 s, sin negro indefinido y
-   sin reinicio; no arrancó en `autoplay` porque desde diciembre también viene con anuncio.
+   player frío recibió la playlist con el anuncio en vez de blancos y arrancó solo a los 28 s. **Un preroll no usa la
+   grabación** (el player frío no tiene contenido entregado desde el que entrar): sigue siendo ese caso.
 
 **Cerrados el 2026-12-05 con registros que ya estaban en la carpeta:** la recarga de la 1.0.8 y su primer midroll en
 la pestaña de Fran (el 27 de noviembre, ya con la 1.0.11: once midrolls de teshrak y tres de esportmaniacos, todos

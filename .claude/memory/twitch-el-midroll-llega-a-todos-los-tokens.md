@@ -1,6 +1,6 @@
 ---
 name: twitch-el-midroll-llega-a-todos-los-tokens
-description: Desde ~2026-12-01 el midroll cosido de Twitch llega a la vez a todos los tokens del espectador, `autoplay` incluido: no queda stream limpio y el player pasa el pod entero congelado sobre segmentos en blanco (32 de 34 midrolls del 4 al 5 de diciembre; Fran lo notó como "se me cortan los directos"). No es la conexión. Sin arreglo conocido en ningún bloqueador a 2026-12-05; lo que sí era nuestro (7-17 s de parón o un reinicio al acabar cada corte) se arregló ese día con `liveAhead` y la cola en la página, y se añadió `picture-by-picture` como último recurso sin verificar.
+description: Desde ~2026-12-01 el midroll cosido de Twitch llega a la vez a todos los tokens del espectador, `autoplay` incluido: no queda stream limpio y el player pasaba el pod entero congelado sobre segmentos en blanco (32 de 34 midrolls del 4 al 5 de diciembre; Fran lo notó como "se me cortan los directos"). No es la conexión. Ningún tipo de token se libra; la salida que se encontró ese mismo día es otra fuente, la grabación del directo (memoria aparte). Aquí: la evidencia, el parón de 7-17 s o el reinicio al acabar cada corte que era nuestro (`liveAhead`, la cola en la página), y `picture-by-picture`, que salió con anuncio.
 metadata:
   type: project
 ---
@@ -51,14 +51,16 @@ ningún respaldo (`b.tail`, evento `pageTail`). Reproducido con las playlists gr
 arreglo comprobado por mutación, y visto en vivo ese día en la pasada de Playwright (reventxz 12:03Z, sin sesión: los
 siete tipos `ads`, `pageTail`, `pageKept` 5, y el reloj del vídeo sin un parón en los 60 s siguientes al corte).
 
-**Lo que NO está arreglado: el pod entero congelado.** No hay fuente limpia conocida. Lo único añadido es
+**El pod congelado: ningún tipo de token lo evita.** La salida llegó esa misma tarde por otro lado, la grabación del
+directo ([[twitch-la-grabacion-del-directo-como-fuente]]); donde el canal no tiene grabación, el pod sigue congelado.
+En la cadena de tokens lo único añadido es
 **`picture-by-picture` como segundo último recurso tras `autoplay`** (360p, nunca fijado), con el master que la propia
 página pide 3-14 s antes de cada midroll (`onPbypMaster` lo guardaba para nada y respondía vacío; Purple sí lo usa,
 `onChannelPicture`). Es el stream que Twitch enseña en la esquina mientras suena el anuncio. **La primera medida salió mal**: en el
 midroll real de la pasada de Playwright de ese mismo día (reventxz 12:03Z, sin sesión iniciada, pod=2, 43 s)
 `picture-by-picture(page)=ads@360p` en la primera ronda y `picture-by-picture=ads` (token nuestro) en las demás, igual
-que los otros seis. Queda por leer en la cuenta de Fran (en los logs de la cuenta afectada de Purple salió `clean` en
-2 de 3 cortes): el registro lo dice en `verdicts` (`picture-by-picture(page)` = master de la página,
+que los otros seis. Y `ads` otra vez en los tres midrolls de la tarde (14:03Z, 14:18Z, 14:33Z): 4 de 4 sin sesión. Queda por leer en
+la cuenta de Fran (en los logs de la cuenta afectada de Purple salió `clean` en 2 de 3 cortes): el registro lo dice en `verdicts` (`picture-by-picture(page)` = master de la página,
 `picture-by-picture` = token nuestro). **Si en sus cortes también sale `ads`, se quita de la cadena**, no se deja.
 
 **Why:** el síntoma ("se corta") no parecía un anuncio porque no se ve ninguno: es la imagen congelada lo que dura el
@@ -68,8 +70,8 @@ pod. Y dos de los tres tramos del corte eran de Twitch y uno nuestro; mezclarlos
 y `tail=N`; `pageKept` al final de un corte servido por la página es lo normal y `pageRebased live` lo es tras uno
 servido por respaldos; un `stallRestart` o `sequenceRestart` al acabar un corte ya no debería salir. Si
 `picture-by-picture(page)` sale `clean` en los cortes de Fran, la salida es esa (y cabe subirlo de prioridad); si sale
-`ads`, no queda fuente y la decisión es de producto: qué enseñar durante el pod (imagen congelada como ahora, un aviso
-encima, o dejar pasar el anuncio), que se le pregunta a Fran, no se decide solo. Antes de inventar nada, mirar qué han
+`ads` se quita de la cadena. Para lo que ve durante un pod sin fuente, Fran ya decidió el 2026-12-05: *"no quiero el
+aviso durante el corte"*; no volver a proponerlo. Antes de inventar nada, mirar qué han
 hecho Purple (`docs/findings`, issues #113-#115) y `ryanbr/TwitchAdSolutions` (su "early release" solo adelanta el
 final del corte unos segundos, no da contenido durante el pod). La sonda anónima `test/twitch-ladders.mjs` no sirve
 para esto (cada token anónimo abre sesión con su preroll). Relacionado:
