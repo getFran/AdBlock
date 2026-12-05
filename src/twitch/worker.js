@@ -50,7 +50,13 @@
 //   - and a player that sat through a pod on the page's own playlist (blank segments, since 2026-12 the usual case:
 //     the midroll reaches every token of the viewer at once) stays on it once live segments follow the pod, and keeps
 //     the page's numbers when the break ends: a backup that comes back clean at that point, or the page renumbered to
-//     the live count, both read below what the player holds, and it either restarted or waited 7 to 17 s.
+//     the live count, both read below what the player holds, and it either restarted or waited 7 to 17 s;
+//   - and, not from Purple (this project's own, 2026-12-05): with no backup of the player's quality free of ads, the
+//     newest segments of the broadcast's own recording, where the channel keeps one. It is the live stream's media
+//     cut in 10 s pieces, written by another path than the one that stitches the ads, 10 to 20 s behind: the
+//     player sees the last seconds again and then the stream at its own quality for the rest of the pod, and the
+//     page's playlist picks up at the segment where the recording ended (read from the media's own timestamps).
+//     Before the 360p types and before blank segments; see VOD_LIST_MS and serveVod.
 // Diagnostics: console under [AdBlock/twitch:worker], and window.__adblockTwitch on the page (events, breaks, log).
 
 (function (scope) {
@@ -107,6 +113,27 @@
   // numbers below the last delivery: the page's two prefetch lines and one poll of jitter, which the live edge covers
   // within two polls while the player holds what it prefetched. A step back that small is not restarted
   const SEQUENCE_SLACK = 3;
+  // The broadcast's own recording (2026-12-05). While a channel keeps its past broadcasts, the live stream is written
+  // as a VOD as it goes (stream.archiveVideo, status RECORDING): an EVENT playlist on CloudFront that grows by one
+  // segment every 10 s, 5 to 10 s behind the clock, with the same renditions and names as the live master. It is not
+  // made by the server that stitches the ads: through the midroll of reventxz at 13:34Z it went on listing content
+  // while every live session listed 64 s of ad segments. And it is the same media: 1650.ts held PTS 16562.033 to
+  // 16571.999, and the live segment dated 13:34:51 was PTS 16570.033 to 16571.999, its last fifth (same PIDs, same
+  // timeline; segment k of the recording is the live count's numbers 5k to 5k+4 there). So with no backup free of
+  // ads the player is given the recording's newest segments in place of the pod: the stream at its own quality, one
+  // recording segment or two behind, instead of a still picture. Not every channel has it (no archive; a recording
+  // only subscribers may ask for answers 403), and then the pod is what it was
+  const VOD_LIST_MS = 2000; // the recording's playlist is asked at most this often
+  const VOD_BEHIND_MAX_S = 40; // a recording whose newest segment starts further back than this is not used
+  const VOD_STALE_MS = 45000; // a recording that listed nothing new for this long is given up for the break
+  const VOD_AGE_MS = 10 * 60000; // its master is asked again after this long, and at every channel load
+  const VOD_SOURCE = 'recording:';
+  // how the recording's playlist is written: a discontinuity before its first segment, and its segments dated as if
+  // the first one were what follows the segment the player holds ('next'), which is how Twitch dates the content after
+  // a pod of its own. Dated as the content they are ('content'), a first segment that began 21 s back was refused
+  // with "Outside live window" (ibai, live segments of 4.2 s and recording segments of 12.5 s: 11 s of buffering);
+  // 12 s back passed. The fake break can ask for another shape, to see what the player does with it
+  const VOD_SHAPE = { disc: true, pdt: 'next' };
 
   // --- blank segment (F-14) --------------------------------------------------------------------------
   // BLANK_MP4 is copied verbatim from TwitchAdSolutions' vaft script, vaft/vaft-ublock-origin.js (hookWorkerFetch,
@@ -174,6 +201,15 @@
     pageShift: 0, // what the page's own MEDIA-SEQUENCE gets so that it continues the last delivery after a break, until the next master
     pageLive: false, // the page's playlists carry EXT-X-TWITCH-LIVE-SEQUENCE: pageShift comes from it and every backup numbers alike
     liveAhead: 0, // how far the numbers the player holds run ahead of the live stream's own count (a pod sat through on the page's playlist), until the next master
+    liveContent: null, // { number, duration, endTime }: the newest content segment given to the player, in the live count; its length; the date-time where it ends
+    kind: 'live', // what the playlist being built is: live (the page's or a backup's, in the live count), pod (the page's with ad segments), vod (the recording)
+    vod: null, // the broadcast's own recording: { channel, id, variants, at }, id null when there is none to use
+    vodPending: null, // its request in flight
+    vodLists: new Map(), // recording variant URL -> { at, entries, base }
+    vodRun: null, // while the player is on the recording: { key, offset, first, newest, newestAt, exact, clock, contentEnd, end, number, pdt }
+    vodEntry: null, // the entry in flight
+    fakeShape: null, // development: the playlist shape a fake break asked for
+    fakeBreakUntil: 0, // development: until then every poll is served as a pod with no clean backup (window.__adblockTwitch.fakeBreak)
     lastBackup: null, // { text, at, quality, source } of the last same-quality backup delivered, for HOLD_MS
     adState: 'idle', // ad-break.ts: idle | ad | recovering
     endedAt: 0,
@@ -219,6 +255,13 @@
         state.gqlPending.delete(data.value.id);
         done(data.value);
       }
+    } else if (data.funcName === 'adblockFakeBreak') {
+      if (!RELEASE) {
+        const asked = data.value && typeof data.value === 'object' ? data.value : { seconds: data.value };
+        state.fakeBreakUntil = Date.now() + Number(asked.seconds || 0) * 1000;
+        state.fakeShape = asked.shape || null;
+        log('fake break for ' + Number(asked.seconds || 0) + ' s: the recording in place of the page playlist' + (asked.shape ? ', written as ' + JSON.stringify(asked.shape) : ''));
+      }
     } else if (data.funcName === 'adblockDump') {
       // the page is writing a record: this worker's state and its recent playlists
       post({
@@ -236,6 +279,9 @@
           delivered: state.delivered,
           pageShift: state.pageShift,
           liveAhead: state.liveAhead,
+          liveContent: state.liveContent,
+          vod: state.vod ? { id: state.vod.id, why: state.vod.why, variants: (state.vod.variants || []).map((v) => v.name), at: state.vod.at } : null,
+          vodRun: state.vodRun,
           recent: state.recent,
         },
       });
@@ -521,7 +567,10 @@
     const end = beforeAds && ads.size ? Math.min(...ads) : segments.length;
     for (let index = end - 1; index >= 0; index--) {
       const segment = segments[index];
-      if (!ads.has(index) && segment.time != null && segment.duration > 0) return { sequence: first + index, time: segment.time, duration: segment.duration };
+      if (!ads.has(index) && segment.time != null && segment.duration > 0) {
+        const map = mapsOf(lines, segments)[index];
+        return { sequence: first + index, time: segment.time, duration: segment.duration, uri: lines[segment.uri].trim(), map: map ? uriAttr(map) : null };
+      }
     }
     return null;
   }
@@ -767,25 +816,29 @@
     });
   }
 
-  async function gql(body) {
+  async function gqlJson(body) {
     const headers = { ...state.gqlHeaders, 'Client-ID': CLIENT_ID, 'Content-Type': 'text/plain;charset=UTF-8' };
     const response = await gqlViaPage(JSON.stringify(body), headers);
     const text = await response.text();
-    let answer;
     try {
-      answer = JSON.parse(text);
+      return { answer: JSON.parse(text), text };
     } catch {
       throw new Error('GQL HTTP ' + response.status + ': ' + text.slice(0, 80));
     }
-    const access = (answer && answer.data && answer.data.streamPlaybackAccessToken) || (answer && answer.streamPlaybackAccessToken);
+  }
+
+  async function gql(body) {
+    const { answer, text } = await gqlJson(body);
+    const data = (answer && answer.data) || {};
+    const access = data.streamPlaybackAccessToken || data.videoPlaybackAccessToken || (answer && answer.streamPlaybackAccessToken);
     if (access && access.value && access.signature) return { token: access.value, signature: access.signature };
     const error = answer && answer.errors && answer.errors[0] && answer.errors[0].message;
     return { error: error || 'no token in answer: ' + text.slice(0, 80) };
   }
 
   // F-07: the persisted query first, the full query when it gives no token
-  async function playbackAccessToken(channel, playerType, platform) {
-    const variables = { isLive: true, login: channel, isVod: false, vodID: '', playerType, platform };
+  async function playbackAccessToken(channel, playerType, platform, vodID) {
+    const variables = vodID ? { isLive: false, login: '', isVod: true, vodID, playerType, platform } : { isLive: true, login: channel, isVod: false, vodID: '', playerType, platform };
     const persisted = await gql({ operationName: 'PlaybackAccessToken', variables, extensions: { persistedQuery: { version: 1, sha256Hash: PLAYBACK_ACCESS_TOKEN_HASH } } });
     if (persisted.token) return persisted;
     const full = await gql({ operationName: 'PlaybackAccessToken_Template', query: PLAYBACK_ACCESS_TOKEN_QUERY, variables });
@@ -893,6 +946,423 @@
       };
       for (const [type, p] of pending) p.then(() => settled(type), () => settled(type));
     });
+  }
+
+  // --- where a segment starts on the stream's own clock ----------------------------------------------------
+  // The recording and the live playlists carry the same media with the same timestamps, cut at other lengths, and
+  // only the timestamps say which live segment follows a recording segment on a channel whose segments are not all
+  // one length (caedrel, ibai: the live count times a segment's length is 20 to 30 s off the recording's clock). The
+  // first bytes of a segment are enough: in MPEG-TS the PTS of the first video PES packet, in fragmented MP4 the
+  // tfdt of the first moof's video track over that track's timescale (from the init segment the playlist names)
+
+  const MEDIA_HEAD_BYTES = 128 * 1024;
+
+  // the first bytes of a URL: the body is read until there are enough and then dropped
+  async function headOf(url, max) {
+    const response = await request(url);
+    if (!response.ok) throw new Error('status ' + response.status);
+    if (!response.body || !response.body.getReader) return new Uint8Array(await response.arrayBuffer()).subarray(0, max);
+    const reader = response.body.getReader();
+    const chunks = [];
+    let size = 0;
+    while (size < max) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      size += value.length;
+    }
+    reader.cancel().catch(() => {});
+    const out = new Uint8Array(Math.min(size, max));
+    let at = 0;
+    for (const chunk of chunks) {
+      const part = chunk.subarray(0, Math.min(chunk.length, out.length - at));
+      out.set(part, at);
+      at += part.length;
+      if (at >= out.length) break;
+    }
+    return out;
+  }
+
+  // MPEG-TS: seconds of the first video PES packet's PTS; null when the bytes are not TS or hold none
+  function tsStart(bytes) {
+    if (bytes.length < 188 || bytes[0] !== 0x47) return null;
+    for (let o = 0; o + 188 <= bytes.length; o += 188) {
+      if (bytes[o] !== 0x47) return null;
+      if (!(bytes[o + 1] & 0x40)) continue; // not the start of a PES packet
+      const adaptation = (bytes[o + 3] >> 4) & 3;
+      if (!(adaptation & 1)) continue; // no payload
+      let p = o + 4;
+      if (adaptation & 2) p += 1 + bytes[p];
+      if (p + 14 > o + 188) continue;
+      if (bytes[p] !== 0 || bytes[p + 1] !== 0 || bytes[p + 2] !== 1) continue;
+      if ((bytes[p + 3] & 0xf0) !== 0xe0 || !(bytes[p + 7] & 0x80)) continue; // a video stream with a PTS
+      const b = bytes.subarray(p + 9, p + 14);
+      return ((b[0] & 0x0e) * 536870912 + (b[1] << 22) + ((b[2] & 0xfe) << 14) + (b[3] << 7) + (b[4] >> 1)) / 90000;
+    }
+    return null;
+  }
+
+  const u32 = (bytes, at) => bytes[at] * 16777216 + (bytes[at + 1] << 16) + (bytes[at + 2] << 8) + bytes[at + 3];
+  const boxType = (bytes, at) => String.fromCharCode(bytes[at + 4], bytes[at + 5], bytes[at + 6], bytes[at + 7]);
+  // the boxes between two offsets: [{ type, start (of the payload), end }]; a box cut short by the end of the bytes
+  // is still listed, so that what it holds can be read as far as it goes
+  function boxes(bytes, from, to) {
+    const out = [];
+    let at = from;
+    while (at + 8 <= to) {
+      let size = u32(bytes, at);
+      let header = 8;
+      if (size === 1) {
+        if (at + 16 > to) break;
+        size = u32(bytes, at + 8) * 4294967296 + u32(bytes, at + 12);
+        header = 16;
+      } else if (size === 0) size = to - at;
+      if (size < header) break;
+      out.push({ type: boxType(bytes, at), start: at + header, end: Math.min(at + size, to) });
+      at += size;
+    }
+    return out;
+  }
+  const child = (bytes, box, type) => boxes(bytes, box.start, box.end).find((b) => b.type === type);
+
+  // an init segment's tracks: track id -> { timescale, video }
+  function mp4Tracks(bytes) {
+    const tracks = new Map();
+    const moov = boxes(bytes, 0, bytes.length).find((b) => b.type === 'moov');
+    if (!moov) return tracks;
+    for (const trak of boxes(bytes, moov.start, moov.end).filter((b) => b.type === 'trak')) {
+      const tkhd = child(bytes, trak, 'tkhd');
+      const mdia = child(bytes, trak, 'mdia');
+      const mdhd = mdia && child(bytes, mdia, 'mdhd');
+      const hdlr = mdia && child(bytes, mdia, 'hdlr');
+      if (!tkhd || !mdhd) continue;
+      const id = u32(bytes, tkhd.start + (bytes[tkhd.start] === 1 ? 20 : 12));
+      const timescale = u32(bytes, mdhd.start + (bytes[mdhd.start] === 1 ? 20 : 12));
+      const handler = hdlr ? String.fromCharCode(bytes[hdlr.start + 8], bytes[hdlr.start + 9], bytes[hdlr.start + 10], bytes[hdlr.start + 11]) : '';
+      if (timescale) tracks.set(id, { timescale, video: handler === 'vide' });
+    }
+    return tracks;
+  }
+
+  // fragmented MP4: seconds of the first moof's video track (else its first track) decode time
+  function mp4Start(bytes, tracks) {
+    const moof = boxes(bytes, 0, bytes.length).find((b) => b.type === 'moof');
+    if (!moof) return null;
+    let found = null;
+    for (const traf of boxes(bytes, moof.start, moof.end).filter((b) => b.type === 'traf')) {
+      const tfhd = child(bytes, traf, 'tfhd');
+      const tfdt = child(bytes, traf, 'tfdt');
+      if (!tfhd || !tfdt) continue;
+      const track = tracks.get(u32(bytes, tfhd.start + 4));
+      if (!track) continue;
+      const time = bytes[tfdt.start] === 1 ? u32(bytes, tfdt.start + 4) * 4294967296 + u32(bytes, tfdt.start + 8) : u32(bytes, tfdt.start + 4);
+      const seconds = time / track.timescale;
+      if (track.video) return seconds;
+      if (found == null) found = seconds;
+    }
+    return found;
+  }
+
+  const mediaInits = new Map(); // init segment URL -> its tracks
+  // where the segment at `url` starts, in seconds of the stream's clock; `map` is its EXT-X-MAP URL when it has one.
+  // null when it cannot be read (the callers have a way without it)
+  async function mediaStart(url, map) {
+    try {
+      const bytes = await headOf(url, MEDIA_HEAD_BYTES);
+      const ts = tsStart(bytes);
+      if (ts != null) return ts;
+      if (!map) return null;
+      let tracks = mediaInits.get(map);
+      if (!tracks) {
+        tracks = mp4Tracks(await headOf(map, MEDIA_HEAD_BYTES));
+        if (mediaInits.size > 8) mediaInits.clear();
+        mediaInits.set(map, tracks);
+      }
+      return mp4Start(bytes, tracks);
+    } catch (e) {
+      log('media start not read (' + String((e && e.message) || e).slice(0, 80) + '): ' + String(url).slice(0, 80));
+      return null;
+    }
+  }
+
+  // --- the broadcast's own recording (see VOD_LIST_MS) ---------------------------------------------------
+
+  function createVodAccess() {
+    if (!state.channel) return Promise.resolve();
+    if (state.vodPending) return state.vodPending;
+    state.vodPending = requestVodAccess().finally(() => {
+      state.vodPending = null;
+    });
+    return state.vodPending;
+  }
+
+  // which video is being recorded (stream.archiveVideo), a token for it, its master. `why` says what was missing
+  async function requestVodAccess() {
+    const channel = state.channel;
+    const started = Date.now();
+    const none = (why) => {
+      if (channel !== state.channel) return;
+      state.vod = { channel, id: null, why, at: Date.now() };
+      log('recording: none to use (' + why + ')');
+      emit('vodNone', { why });
+    };
+    try {
+      const { answer } = await gqlJson({ query: 'query($login: String!) { user(login: $login) { stream { id archiveVideo { id status } } } }', variables: { login: channel } });
+      const stream = answer && answer.data && answer.data.user && answer.data.user.stream;
+      const video = stream && stream.archiveVideo;
+      if (!video || !video.id) return none(stream ? 'the channel keeps no archive of this broadcast' : 'no stream in the answer');
+      if (video.status !== 'RECORDING') return none('archive ' + video.id + ' is ' + video.status);
+      const access = await playbackAccessToken(channel, 'site', 'web', video.id);
+      let codecs = 'avc1';
+      try {
+        codecs = new URL(state.usherUrl).searchParams.get('supported_codecs') || codecs;
+      } catch {
+        // the page's usher URL was not a URL
+      }
+      const response = await request(
+        'https://usher.ttvnw.net/vod/' + encodeURIComponent(video.id) + '.m3u8?allow_source=true&player_backend=mediaplayer&playlist_include_framerate=true&supported_codecs=' +
+          encodeURIComponent(codecs) + '&p=' + Math.floor(Math.random() * 1e7) + '&sig=' + encodeURIComponent(access.signature) + '&token=' + encodeURIComponent(access.token),
+      );
+      const master = await response.text();
+      const variants = parseVariants(master);
+      if (!variants.length) return none('usher ' + response.status + ' for the recording: ' + master.replace(/\s+/g, ' ').slice(0, 80));
+      if (channel !== state.channel) return;
+      state.vod = { channel, id: video.id, variants, at: Date.now() };
+      log('recording: video ' + video.id + ' ready in ' + (Date.now() - started) + ' ms, variants ' + variants.map((v) => v.name).join('/'));
+      emit('vodReady', { id: video.id, variants: variants.map((v) => v.name) });
+    } catch (e) {
+      none('request failed: ' + String((e && e.message) || e).slice(0, 120));
+    }
+  }
+
+  // the recording's playlist: every segment with the stream time where it starts (the sum of the lengths before it)
+  async function vodList(variant) {
+    const cached = state.vodLists.get(variant.url);
+    const now = Date.now();
+    if (cached && now - cached.at < VOD_LIST_MS) return cached;
+    const response = await request(variant.url);
+    if (!response.ok) throw new Error('status ' + response.status);
+    const text = await response.text();
+    const entries = [];
+    let map = null;
+    let duration = null;
+    let start = 0;
+    for (const raw of text.split('\n')) {
+      const line = raw.trim();
+      if (line.startsWith('#EXT-X-MAP:')) map = uriAttr(line);
+      else if (line.startsWith('#EXTINF:')) duration = parseFloat(line.slice('#EXTINF:'.length)) || 0;
+      else if (line && !line.startsWith('#')) {
+        if (duration != null) entries.push({ uri: line, duration, start, map });
+        start += duration || 0;
+        duration = null;
+      }
+    }
+    const list = { at: now, entries, base: variant.url.replace(/[^/]*$/, '') };
+    state.vodLists.clear();
+    state.vodLists.set(variant.url, list);
+    return list;
+  }
+
+  const isVodSource = (source) => typeof source === 'string' && source.startsWith(VOD_SOURCE);
+
+  // The recording's newest segments as the player's playlist, or null when there is nothing to give (no recording,
+  // not the player's rendition, a list that stopped growing).
+  //
+  // The recording runs behind what the player needs: its next segment is written 10 s of stream plus about 5 s
+  // after the one that holds the end of what the player has. A player left to its own places a segment by its
+  // timestamps while it stays on one rendition, so the part it has seen adds nothing and it stands still until the
+  // recording catches up: the midroll of reventxz at 14:03Z, 6.5 s and 6 s of buffering in the first 20 s, then the
+  // buffer between 9.3 and 0.2 s at every segment for the rest of the pod. After a discontinuity (or a change of
+  // rendition: the two fake breaks before it) it places the segment after what it holds instead, timestamps or not,
+  // and plays it whole. So:
+  //   - the entry is the segment that holds the end of what the player was given, or the newest one when the
+  //     recording has not reached it yet, behind an EXT-X-DISCONTINUITY. It gets the number after the one the player
+  //     holds. The part of it the player has seen is seen again, 10 to 15 s: that is the buffer that carries the
+  //     rest of the pod, in place of standing still for as long;
+  //   - the playlist grows from that segment and never slides past it while the pod lasts (a pod is 5 to 20
+  //     recording segments), so the discontinuity is always the one the player saw;
+  //   - every segment after it gets the next number, the same on every rendition (they are cut alike), so a player
+  //     that changes quality on the way asks for no segment twice;
+  //   - a recording segment is several live segments long, so with each one the player's numbers fall further
+  //     behind the live count: liveAhead is kept at what makes the live segment after the recording's newest the
+  //     next number, which is where the page (or a backup) picks up when the pod is over.
+  async function serveVod(url, why) {
+    const vod = state.vod;
+    if (!vod || vod.channel !== state.channel) {
+      createVodAccess();
+      return null;
+    }
+    if (!vod.id) {
+      if (Date.now() - vod.at > VOD_AGE_MS) createVodAccess();
+      return null;
+    }
+    const content = state.liveContent;
+    if (!state.delivered || !content || !(content.duration > 0)) return null;
+    const target = variantTarget(url);
+    const family = codecFamily(target.codecs);
+    // the player's rendition in the recording: by name, else by resolution (teshrak, 2026-12-05: the live master says
+    // 480p30 where the recording's says 480p), else the one this stretch is already on
+    const sameFamily = (v) => !family || !codecFamily(v.codecs) || codecFamily(v.codecs) === family;
+    const variant =
+      vod.variants.find((v) => qualityName(v.name) === qualityName(target.quality) && sameFamily(v)) ||
+      (target.resolution && vod.variants.find((v) => v.resolution === target.resolution && sameFamily(v))) ||
+      (state.vodRun && vod.variants.find((v) => v.name === state.vodRun.quality)) ||
+      null;
+    if (!variant) return null;
+    let list;
+    try {
+      list = await vodList(variant);
+    } catch (e) {
+      log('recording: playlist failed (' + String((e && e.message) || e).slice(0, 80) + ')');
+      state.vod = { channel: vod.channel, id: null, why: 'playlist failed', at: Date.now() - VOD_AGE_MS + 30000 };
+      return null;
+    }
+    const entries = list.entries;
+    const newest = entries.length - 1;
+    if (newest < 0) return null;
+    const absolute = (uri) => (/^[a-z][a-z0-9+.-]*:/i.test(uri) ? uri : list.base + uri);
+    const key = VOD_SOURCE + vod.id;
+    // two renditions asked for a moment apart enter once
+    if (state.vodEntry) await state.vodEntry;
+    let run = state.vodRun;
+    if (!run || run.key !== key) {
+      let entered;
+      state.vodEntry = new Promise((resolve) => (entered = resolve));
+      try {
+        // Where what the player holds ends, and where the recording's newest segment starts, on the stream's clock.
+        // `clock` is what the recording's own times (the sum of the lengths before a segment) lack to be on it
+        const e = entries[newest];
+        const [held, recorded] = await Promise.all([content.uri ? mediaStart(content.uri, content.map) : null, mediaStart(absolute(e.uri), e.map ? absolute(e.map) : null)]);
+        const exact = held != null && recorded != null;
+        const clock = exact ? recorded - e.start : 0;
+        const contentEnd = exact ? held + content.duration : (content.number + 1) * content.duration;
+        let first = newest;
+        while (first > 0 && clock + entries[first].start > contentEnd - 0.05) first--;
+        if (clock + entries[first].start + entries[first].duration <= contentEnd + 0.05 && first < newest) first++;
+        const again = Math.round((contentEnd - clock - entries[first].start) * 10) / 10; // seconds of it the player has seen
+        if (again > VOD_BEHIND_MAX_S) {
+          // a recording this far behind (it runs 10 to 20 s behind as a rule) would show the viewer a minute ago
+          log('recording: its newest segment starts ' + again + ' s before what the player holds, too far behind to use');
+          emit('vodBehind', { again });
+          state.vod = { channel: vod.channel, id: null, why: 'too far behind', at: Date.now() - VOD_AGE_MS + 60000 };
+          return null;
+        }
+        run = state.vodRun = { key, offset: state.delivered.newest + 1 - first, first, newest, newestAt: Date.now(), since: Date.now(), exact, clock, contentEnd, contentNumber: content.number, pdt: content.endTime, polls: 0, quality: variant.name };
+        log('player <- recording ' + variant.name + ' (' + why + '): from its segment ' + first + ' of ' + newest + ', numbered ' + (run.offset + first) + '; ' + (exact ? 'by the stream clock' : 'by the live count (a segment could not be read)') + ' the player holds up to ' + contentEnd.toFixed(1) + ' s and the segment starts at ' + (clock + entries[first].start).toFixed(1) + ' s, so ' + again + ' s are seen again');
+        emit('vodUsed', { quality: variant.name, why, first, newest, again, exact });
+      } finally {
+        state.vodEntry = null;
+        entered();
+      }
+    }
+    const now = Date.now();
+    if (newest > run.newest) {
+      run.newest = newest;
+      run.newestAt = now;
+    } else if (newest < run.first) {
+      // another rendition's list is a segment short of the one the player was first given: the same numbers would
+      // name other segments. The last playlist again, nothing new, until it catches up
+      if (!state.lastDelivered || !isVodSource(state.delivered.source)) return null;
+      state.source = key;
+      state.kind = 'vod';
+      return state.lastDelivered;
+    } else if (now - run.newestAt > VOD_STALE_MS) {
+      log('recording: nothing new for ' + Math.round((now - run.newestAt) / 1000) + ' s, given up for this break');
+      emit('vodStale', {});
+      state.vod = { channel: vod.channel, id: null, why: 'stopped growing', at: now - VOD_AGE_MS + 60000 };
+      return null;
+    }
+    run.polls++;
+    if (run.quality !== variant.name) {
+      log('recording: the player asks for ' + variant.name + ' now (was ' + run.quality + '), same numbers');
+      run.quality = variant.name;
+    }
+    const from = run.first;
+    const shape = (!RELEASE && state.fakeShape) || VOD_SHAPE;
+    const lines = ['#EXTM3U', '#EXT-X-VERSION:3', '#EXT-X-TARGETDURATION:' + Math.ceil(Math.max(...entries.slice(from).map((e) => e.duration))), '#EXT-X-MEDIA-SEQUENCE:' + (run.offset + from)];
+    let map = null;
+    for (let k = from; k <= newest; k++) {
+      const e = entries[k];
+      if (k === from && shape.disc) lines.push('#EXT-X-DISCONTINUITY');
+      if (e.map && e.map !== map) {
+        map = e.map;
+        lines.push('#EXT-X-MAP:URI="' + absolute(map) + '"');
+      }
+      // 'content': the date-time the page gave that content; 'next': as if the first segment were what follows the
+      // one the player holds
+      const dated = shape.pdt === 'content' ? run.clock + e.start - run.contentEnd : shape.pdt === 'next' ? e.start - entries[from].start : null;
+      if (run.pdt != null && dated != null) lines.push('#EXT-X-PROGRAM-DATE-TIME:' + new Date(Math.round(run.pdt + dated * 1000)).toISOString());
+      lines.push('#EXTINF:' + e.duration.toFixed(3) + ',live');
+      lines.push(absolute(e.uri));
+    }
+    if (run.listed !== newest) {
+      log('recording: ' + variant.name + ' lists its segments ' + from + ' to ' + newest + ' as ' + (run.offset + from) + ' to ' + (run.offset + newest) + (run.listed == null ? ' (' + JSON.stringify(shape) + ')' : ''));
+      run.listed = newest;
+    }
+    // where the newest segment given ends, and the live count's number of the segment that starts there: read from the
+    // segments themselves when the page's playlist is back (vodExit); until then, from the lengths
+    run.end = run.clock + entries[newest].start + entries[newest].duration;
+    run.number = run.offset + newest;
+    const after = run.contentNumber + 1 + Math.round((run.end - run.contentEnd) / content.duration);
+    const ahead = run.number + 1 - after;
+    if (ahead !== state.liveAhead) {
+      state.liveAhead = ahead;
+      state.sequenceShifts.clear();
+    }
+    const b = state.break;
+    if (b) {
+      b.swapped++;
+      b.vod = (b.vod || 0) + 1; // of the swapped polls, the ones given the recording
+      const last = b.backups[b.backups.length - 1];
+      if (!last || last.type !== 'recording') b.backups.push({ type: 'recording', quality: variant.name, player: state.quality || null, at: now, shift: run.offset });
+    }
+    state.source = key;
+    state.kind = 'vod';
+    const text = lines.join('\n') + '\n';
+    remember('recording', variant.url, text);
+    return text;
+  }
+
+  // The page's own playlist is back after the recording: which of its segments starts where the recording's newest
+  // one ended? Read from the first segment's own start and the lengths listed after it; that segment gets the number
+  // after the recording's. Without it the count made from the lengths stays, exact where every live segment is one
+  // length and seconds off where they are not
+  async function vodExit(text, url) {
+    const run = state.vodRun;
+    if (!run || !run.exact || run.end == null) return;
+    const lines = text.split('\n');
+    const live = liveSequence(lines);
+    const first = mediaSequence(lines);
+    const segments = readSegments(lines);
+    if (live == null || first == null || !segments.length) return;
+    const maps = mapsOf(lines, segments);
+    const resolve = (uri) => {
+      try {
+        return new URL(uri, url).href;
+      } catch {
+        return uri;
+      }
+    };
+    const start = await mediaStart(resolve(lines[segments[0].uri].trim()), maps[0] ? resolve(uriAttr(maps[0]) || '') : null);
+    if (start == null || state.vodRun !== run) return;
+    let at = start;
+    let index = segments.length;
+    for (let i = 0; i < segments.length; i++) {
+      if (at >= run.end - segments[i].duration / 4) {
+        index = i;
+        break;
+      }
+      at += segments[i].duration;
+    }
+    const typical = segments[segments.length - 1].duration || 2;
+    const after = live + index + (index === segments.length ? Math.max(0, Math.round((run.end - at) / typical)) : 0);
+    const ahead = run.number + 1 - after;
+    log('recording: its newest segment ended at ' + run.end.toFixed(3) + ' s; the page lists ' + start.toFixed(3) + ' to ' + (start + segments.reduce((sum, x) => sum + x.duration, 0)).toFixed(3) + ' s, so the next one is ' + after + ' in the live count (' + (index === segments.length ? 'past the window' : 'its segment ' + index) + ')' + (ahead !== state.liveAhead ? '; by the lengths it was ' + (run.number + 1 - state.liveAhead) : ''));
+    emit('vodExit', { after, index, segments: segments.length, corrected: ahead - state.liveAhead });
+    if (ahead !== state.liveAhead) {
+      state.liveAhead = ahead;
+      state.sequenceShifts.clear();
+    }
   }
 
   // --- the player (player.ts) --------------------------------------------------------------------------
@@ -1076,6 +1546,7 @@
       held: 0,
       passed: 0,
       tail: 0, // polls served from the page's own playlist because live segments already followed the pod
+      vod: 0,
       backups: [],
       verdicts: {}, // type -> { clean, ads, announced, no-master... }: what each backup type answered
     };
@@ -1115,10 +1586,27 @@
   async function onFetch(text, url) {
     state.source = MAIN_SOURCE;
     // the page's numbers as the player knows them: every backup of this break is aligned to these (F-23)
-    followLiveSequence(text);
+    const faking = !RELEASE && state.fakeBreakUntil > Date.now() && state.vodRun;
+    if (!faking && state.vodRun && state.delivered && isVodSource(state.delivered.source) && detectAds(text).class !== 'SSAI') await vodExit(text, url);
+    if (!faking) followLiveSequence(text);
+    state.kind = 'live';
     let out = await playlistFor(shiftSequence(text, state.pageShift), url);
     if (state.source === MAIN_SOURCE && !state.pageLive) out = rebasePage(out);
     followSequence(out);
+    if (state.kind === 'live') {
+      // the newest content segment the player now holds, in the live count: where the recording takes over from
+      const newest = sequenceReference(out);
+      if (newest) {
+        const resolve = (uri) => {
+          try {
+            return uri ? new URL(uri, url).href : null;
+          } catch {
+            return null;
+          }
+        };
+        state.liveContent = { number: newest.sequence - state.liveAhead, duration: newest.duration, endTime: newest.time + newest.duration * 1000, uri: resolve(newest.uri), map: resolve(newest.map) };
+      }
+    }
     return out;
   }
 
@@ -1189,6 +1677,14 @@
     const summary = summarize(text);
     notePoll(summary);
 
+    if (summary.cls !== 'SSAI') {
+      if (!RELEASE && state.fakeBreakUntil > Date.now()) {
+        const fake = await serveVod(url, 'fake break');
+        if (fake != null) return fake;
+      }
+      state.vodRun = null;
+    }
+
     if (summary.cls === 'MARKED_LIVE') {
       // markers over live segments: the ad comes client-side (twitch-maf-ad, answered empty by the page) or the break
       // is announced past the last segment (B-034): its prefetch lines go and their URIs are answered blank
@@ -1224,6 +1720,15 @@
         b.tail = (b.tail || 0) + 1;
       }
       return servePage(text, url, []);
+    }
+
+    if (state.vodRun && state.delivered && isVodSource(state.delivered.source)) {
+      // on the recording already: it stays there for the rest of the pod. A backup that turned clean now would be
+      // the live edge, one or two recording segments ahead of what the player has, and the tokens of every round
+      // are not asked for
+      const recorded = await serveVod(url, 'still in the pod');
+      if (recorded != null) return recorded;
+      state.vodRun = null;
     }
 
     const waited = await awaitBackupMasters(FIRST_BACKUP_WAIT_MS);
@@ -1291,6 +1796,9 @@
     }
     const kept = holdLast(target, now, 'no clean backup at ' + (target.quality || '?'));
     if (kept != null) return kept;
+    // the recording at the player's own quality before a 360p stream
+    const recorded = await serveVod(url, 'no clean backup at ' + (target.quality || '?'));
+    if (recorded != null) return recorded;
     if (low) {
       const source = withoutQuery(low.variant.url);
       const aligned = alignSequence(low.data, low.variant, text);
@@ -1302,6 +1810,7 @@
   // no clean backup: the page's playlist with ad segments replaced by time (F-13), the rest answered blank (F-14)
   function servePage(text, url, dump) {
     const b = state.break;
+    state.kind = 'pod';
     const merged = mergeWithBackups([text, ...dump]);
     if (merged.replaced) emit('segmentsReplaced', { count: merged.replaced });
     if (!merged.remaining.length) {
@@ -1381,7 +1890,12 @@
       state.pageShift = 0;
       state.pageLive = false;
       state.liveAhead = 0;
+      state.liveContent = null;
+      state.vodRun = null;
+      state.vodLists.clear();
+      state.vod = null;
       prewarmBackups('channel load');
+      createVodAccess();
     } catch (e) {
       log('master handling failed: ' + ((e && e.stack) || e));
     }
@@ -1403,6 +1917,7 @@
       log('picture-by-picture master requested by the page (answered empty' + (state.backups.get(PICTURE_TYPE) && state.backups.get(PICTURE_TYPE).origin === 'page' ? ', kept as a backup: ' + variants.map((v) => v.name).join('/') : '') + '): prewarming backups');
       post({ adblock: 'master', info: { channel: channelFromUsher(url), playerType: 'picture-by-picture', flags: tokenFlags(tokenFromUsherUrl(url) || ''), variants: [] } });
       prewarmBackups('picture-by-picture');
+      if (!state.vod || (!state.vod.id && Date.now() - state.vod.at > 60000) || Date.now() - state.vod.at > VOD_AGE_MS) createVodAccess();
     } catch (e) {
       log('picture-by-picture handling failed: ' + ((e && e.stack) || e));
     }
@@ -1458,7 +1973,7 @@
   };
 
   // the pure pieces, for test/twitch-playlists.mjs
-  if (!RELEASE) scope.__adblockTwitchWorker = { detectAds, readSegments, isCleanBackup, mergeWithBackups, blankAds, stripAdDateranges, newestNumber, sequenceReference, sequenceShift, shiftSequence, pageRebase, liveSequence, liveShift, alignSequence, followLiveSequence, followSequence, onFetch, parseVariants, pickVariant, summarize, awaitBackupMasters, state };
+  if (!RELEASE) scope.__adblockTwitchWorker = { detectAds, readSegments, isCleanBackup, mergeWithBackups, blankAds, stripAdDateranges, newestNumber, sequenceReference, sequenceShift, shiftSequence, pageRebase, liveSequence, liveShift, alignSequence, followLiveSequence, followSequence, onFetch, serveVod, vodExit, vodList, tsStart, mp4Tracks, mp4Start, mediaStart, parseVariants, pickVariant, summarize, awaitBackupMasters, state };
 
   log('worker hook installed');
 })(self);

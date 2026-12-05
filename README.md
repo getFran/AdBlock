@@ -58,8 +58,9 @@ switched off and switches them back on.
   local rules that remove the payload of the "Ad blockers are not allowed on YouTube" dialog.
 - **Twitch:** inside the player's worker, every playlist that carries stitched ad segments is swapped for the
   same-quality playlist of a backup stream (a token of another player type) while the break lasts; the
-  client-side ad request is answered empty. Ported from Purple Ads Blocker. A guard restarts the player if
-  the picture freezes after a break.
+  client-side ad request is answered empty. Ported from Purple Ads Blocker. When every backup carries the ad,
+  the playlist is built from the newest segments of the broadcast's own recording instead. A guard restarts
+  the player if the picture freezes after a break.
 
 ## Privacy
 
@@ -79,8 +80,11 @@ Permissions: `declarativeNetRequest` (the blocking), `scripting` and `storage` (
 - Twitch's stitched breaks only happen when Twitch inserts them; the swap has been verified on real breaks,
   but Twitch changes its player too.
 - Since early December 2026 Twitch serves a midroll to every stream of the viewer at once, the backups
-  included. When none of them is free of ads there is nothing to swap to: the ad is not shown, but the picture
-  freezes until the break ends, and then the stream goes on by itself. No blocker has a way around this yet.
+  included. When none of them is free of ads, the break is filled from the channel's own recording of the
+  broadcast (the VOD Twitch writes while the stream is live): the stream at your quality, 10 to 20 seconds
+  behind, with the last 10 seconds or so shown again when the break starts. A channel that keeps no past
+  broadcasts, or keeps them for subscribers only, has no recording to use: there the ad is not shown either,
+  but the picture freezes until the break ends.
 
 ## Development
 

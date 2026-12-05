@@ -141,7 +141,7 @@ check('merge by date-time replaces every ad segment that a backup covers, keeps 
 check('sequence alignment: the backup gets the numbers the page gives the same moment', () => {
   const page = live({ seq: 4700, start: t0, count: 14 });
   const reference = W.sequenceReference(page);
-  assert.deepEqual(reference, { sequence: 4713, time: t0 + 13 * 2000, duration: 2 });
+  assert.deepEqual(reference, { sequence: 4713, time: t0 + 13 * 2000, duration: 2, uri: CDN + 'live-4713.ts', map: null }); // and where that segment is, for the stream clock
   // backup from a base 3 segments lower, segment boundaries 0.9 s later (B-054, soak h)
   const backup = live({ seq: 4700 + 10 - 3, start: t0 + 10 * 2000 + 900, count: 14 });
   const shift = W.sequenceShift(backup, reference);
@@ -378,19 +378,46 @@ check('live sequence: a backup numbers as the stream, the page after a pod 14 ab
   // playlist is whatever `playlists` holds for the type right now
   const playlists = new Map();
   const usher = (type) => 'https://usher.ttvnw.net/api/channel/hls/reventxz.m3u8?sig=s&token=' + encodeURIComponent(JSON.stringify({ player_type: type, platform: 'web' }));
+  // the broadcast's recording: `recording.video` is what stream.archiveVideo answers, `recording.lengths` the length
+  // of each of its segments, `clockOf` where each media URL starts on the stream's clock (the first PTS of its bytes)
+  const VOD = 'https://d1abc.cloudfront.net/hash_reventxz_1_2/';
+  const recording = { video: null, lengths: [], status: 200 };
+  const clockOf = new Map();
+  const vodMaster = () =>
+    ['1080p60', '360p']
+      .map((name, i) => '#EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID="g' + i + '",NAME="' + name + '",AUTOSELECT=YES,DEFAULT=YES\n#EXT-X-STREAM-INF:BANDWIDTH=' + (i ? 600000 : 8000000) + ',CODECS="avc1.64002A,mp4a.40.2",VIDEO="g' + i + '"\n' + VOD + name + '/index-dvr.m3u8')
+      .join('\n');
+  const vodPlaylist = () => ['#EXTM3U', '#EXT-X-VERSION:3', '#EXT-X-TARGETDURATION:10', '#EXT-X-PLAYLIST-TYPE:EVENT', '#EXT-X-MEDIA-SEQUENCE:0', ...recording.lengths.flatMap((d, k) => ['#EXTINF:' + d.toFixed(3) + ',', k + '.ts'])].join('\n') + '\n';
+  // an MPEG-TS head: a PAT packet, then the first video PES packet with this PTS
+  const tsHead = (seconds) => {
+    const bytes = new Uint8Array(188 * 3).fill(0xff);
+    bytes.set([0x47, 0x40, 0x00, 0x10, 0x00], 0);
+    const pts = Math.round(seconds * 90000);
+    const hi = Math.floor(pts / 536870912) & 0x0e;
+    bytes.set([0x47, 0x41, 0x01, 0x10, 0x00, 0x00, 0x01, 0xe0, 0x00, 0x00, 0x80, 0x80, 0x05, 0x21 | hi, (pts >> 22) & 0xff, ((pts >> 14) & 0xfe) | 1, (pts >> 7) & 0xff, ((pts << 1) & 0xfe) | 1], 188);
+    return bytes;
+  };
   network = async (input) => {
     const url = String((input && input.url) || input);
     asked.push(url);
+    if (url.startsWith('https://usher.ttvnw.net/vod/')) return recording.status === 200 ? new Response(vodMaster()) : new Response('[{"error":"Forbidden"}]', { status: recording.status });
     if (url.startsWith('https://usher.ttvnw.net/')) return new Response(master(JSON.parse(new URL(url).searchParams.get('token')).player_type));
+    if (url.startsWith(VOD) && url.endsWith('index-dvr.m3u8')) return new Response(vodPlaylist());
+    if (clockOf.has(url)) return new Response(tsHead(clockOf.get(url)));
     const type = [...WEB, ...LOW].find((t) => url === variantUrl(t));
     return type && playlists.has(type) ? new Response(playlists.get(type)) : new Response('', { status: 404 });
   };
   scope.postMessage = (message) => {
     posted.push(message);
     if (message.adblock !== 'gql') return;
-    const variables = JSON.parse(message.body).variables;
-    const body = JSON.stringify({ data: { streamPlaybackAccessToken: { value: JSON.stringify({ player_type: variables.playerType, platform: variables.platform }), signature: 'sig' } } });
-    queueMicrotask(() => toWorker({ funcName: 'adblockGqlResponse', value: { id: message.id, status: 200, body } }));
+    const request = JSON.parse(message.body);
+    const variables = request.variables || {};
+    const data = request.query && request.query.includes('archiveVideo')
+      ? { user: { stream: { id: '1', archiveVideo: recording.video } } }
+      : variables.isVod
+        ? { videoPlaybackAccessToken: { value: '{}', signature: 'vod' } }
+        : { streamPlaybackAccessToken: { value: JSON.stringify({ player_type: variables.playerType, platform: variables.platform }), signature: 'sig' } };
+    queueMicrotask(() => toWorker({ funcName: 'adblockGqlResponse', value: { id: message.id, status: 200, body: JSON.stringify({ data }) } }));
   };
   const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
   const events = (type) => posted.filter((m) => m.adblock === 'event' && m.event.type === type).map((m) => m.event);
@@ -418,6 +445,15 @@ check('live sequence: a backup numbers as the stream, the page after a pod 14 ab
     S.pendingAccess.clear();
     S.contaminatedUntil.clear();
     S.blankUris.clear();
+    S.liveContent = null;
+    S.vod = { channel: 'reventxz', id: null, why: 'not in this check', at: Date.now() };
+    S.vodRun = null;
+    S.vodLists.clear();
+    S.fakeBreakUntil = 0;
+    recording.video = null;
+    recording.lengths = [];
+    recording.status = 200;
+    clockOf.clear();
     S.lastPrewarm = Date.now(); // no prewarm of its own in these checks
     playlists.clear();
     posted.length = 0;
@@ -550,11 +586,186 @@ check('live sequence: a backup numbers as the stream, the page after a pod 14 ab
   await W.onFetch(podWindow({ seq: 4607, liveSeq: 4603, start: T + 30000, ads: 4 }), PAGE);
   assert.equal(S.break.backups[S.break.backups.length - 1].type, 'autoplay');
   await settle();
+  checks++;
+  console.log("ok  picture-by-picture: the page's own master is kept and it is the last resort after autoplay");
+
+  // --- where a segment starts on the stream's clock, from its first bytes
+  assert.ok(Math.abs(W.tsStart(tsHead(16562.033)) - 16562.033) < 1e-4, 'MPEG-TS: the PTS of the first video PES packet');
+  assert.ok(Math.abs(W.tsStart(tsHead(95443.7)) - 95443.7) < 1e-4, 'a PTS past 2^32 ticks');
+  assert.equal(W.tsStart(new Uint8Array([0, 0, 1, 0xd6, 0x65, 0x6d, 0x73, 0x67])), null, 'not MPEG-TS');
+  {
+    const box = (type, ...parts) => {
+      const body = parts.flatMap((p) => [...p]);
+      const size = body.length + 8;
+      return [(size >> 24) & 255, (size >> 16) & 255, (size >> 8) & 255, size & 255, ...[...type].map((c) => c.charCodeAt(0)), ...body];
+    };
+    const be = (n) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+    const text = (t) => [...t].map((c) => c.charCodeAt(0));
+    const trak = (id, timescale, handler) => box('trak', box('tkhd', be(0), be(0), be(0), be(id)), box('mdia', box('mdhd', be(0), be(0), be(0), be(timescale)), box('hdlr', be(0), be(0), text(handler))));
+    const init = new Uint8Array([...box('ftyp', text('isom')), ...box('moov', box('mvhd', be(0)), trak(1, 90000, 'vide'), trak(2, 48000, 'soun'))]);
+    const tracks = W.mp4Tracks(init);
+    assert.deepEqual([...tracks.entries()], [[1, { timescale: 90000, video: true }], [2, { timescale: 48000, video: false }]]);
+    const ticks = Math.round(4102.033 * 90000);
+    const traf = (id, time) => box('traf', box('tfhd', be(0), be(id)), box('tfdt', [1, 0, 0, 0], be(Math.floor(time / 4294967296)), be(time % 4294967296)));
+    const segment = new Uint8Array([...box('emsg', be(0), text('twitch')), ...box('moof', box('mfhd', be(0), be(7)), traf(2, 196897584), traf(1, ticks)), ...box('mdat', be(0))]);
+    assert.ok(Math.abs(W.mp4Start(segment, tracks) - 4102.033) < 1e-4, 'fragmented MP4: the video track tfdt over its timescale, past an emsg box and the audio track');
+    assert.equal(W.mp4Start(init, tracks), null, 'no moof, no start');
+  }
+  checks++;
+  console.log("ok  a segment's start on the stream clock is read from MPEG-TS and from fragmented MP4");
+
+  // --- the broadcast's own recording in place of a pod (2026-12-05). The numbers are the fake break of reventxz at
+  // 13:51Z: live segments of 2 s numbered as the stream, the recording's segments of 10 s, both on one clock that
+  // starts 62.033 s in (live number n starts at 62.033 + 2n, recording segment k at 62.033 + 10k)
+  const X0 = 62.033;
+  // a page playlist whose segments are where the stream's clock says: live number n starts at clock(n)
+  const pageAt = ({ seq, liveSeq, count = 15, prefetch = 0, clock = (n) => X0 + 2 * n }) => {
+    for (let i = 0; i < count; i++) clockOf.set(CDN + 'live-' + (seq + i) + '.ts', clock(liveSeq + i));
+    return live({ seq, liveSeq, start: T + 2000 * (liveSeq - 8746), count, prefetch });
+  };
+  const record = (count, name = '1080p60', lengths) => {
+    recording.lengths = lengths || Array.from({ length: count }, () => 10);
+    let at = X0;
+    recording.lengths.forEach((d, k) => {
+      for (const quality of ['1080p60', '360p']) clockOf.set(VOD + quality + '/' + k + '.ts', at);
+      at += d;
+    });
+    S.vod = { channel: 'reventxz', id: '900', variants: W.parseVariants(vodMaster()), at: Date.now() };
+    S.vodLists.clear();
+    return name;
+  };
+  const uris = (text) => text.split('\n').filter((l) => l && !l.startsWith('#'));
+
+  reset();
+  // the page counts 4 above the stream: its 8750..8764 are the stream's 8746..8760, the last one ending at 62.033 + 17522
+  await W.onFetch(pageAt({ seq: 8750, liveSeq: 8746 }), PAGE);
+  assert.deepEqual(S.delivered, { source: 'page', newest: 8760 });
+  assert.equal(S.liveContent.number, 8760);
+  assert.equal(S.liveContent.uri, CDN + 'live-8764.ts', "the newest content segment's own URL is kept for the clock");
+  record(1753); // the recording lists 0..1752; its 1752 holds the stream's 8760..8764
+  S.fakeBreakUntil = Date.now() + 60000;
+  posted.length = 0;
+  const entry = await W.onFetch(pageAt({ seq: 8751, liveSeq: 8747 }), PAGE);
+  assert.deepEqual(uris(entry), [VOD + '1080p60/1752.ts'], "the recording's segment that holds the end of what the player was given, at its quality, as an absolute URL");
+  assert.equal(firstNumber(entry), 8761, 'it is the next number');
+  assert.equal(W.newestNumber(entry), 8761);
+  assert.ok(entry.indexOf('#EXT-X-DISCONTINUITY') > 0 && entry.indexOf('#EXT-X-DISCONTINUITY') < entry.indexOf('#EXTINF'), 'behind a discontinuity: the player plays it whole instead of waiting for what it has not seen');
+  assert.equal(S.vodRun.exact, true, 'placed by the stream clock');
+  assert.deepEqual(events('vodUsed').map((e) => [e.first, e.again]), [[1752, 2]], '2 s of it were seen: the stream 8760, of 8760..8764');
+  assert.deepEqual(S.delivered, { source: 'recording:900', newest: 8761 });
+  assert.equal(S.liveAhead, -3, 'the live segment after it, 8765, is the next number, 8762');
+  // the player asks for another rendition on the way: the same numbers, the other rendition's files, no second entry
+  S.quality = '360p';
+  const other = await W.onFetch(pageAt({ seq: 8752, liveSeq: 8748 }), PAGE);
+  assert.equal(W.newestNumber(other), 8761);
+  assert.deepEqual(uris(other), [VOD + '360p/1752.ts']);
+  assert.equal(events('vodUsed').length, 1);
+  S.quality = '1080p60';
+  // the recording grows by one segment: the next number
+  record(1754);
+  const grown = await W.onFetch(pageAt({ seq: 8756, liveSeq: 8752 }), PAGE);
+  assert.equal(W.newestNumber(grown), 8762);
+  assert.deepEqual(uris(grown), [1752, 1753].map((k) => VOD + '1080p60/' + k + '.ts'), 'the playlist grows from the entry segment');
+  assert.equal(firstNumber(grown), 8761);
+  assert.equal(grown.split('#EXT-X-DISCONTINUITY').length, 2, 'one discontinuity, where it was');
+  assert.equal(S.liveAhead, -7, 'five live numbers for each recording segment');
+  assert.equal(restarts(), 0);
+  // the pod is over: the page lists the stream's 8762..8776 as its 8766..8780; the recording ended where 8770 starts
+  S.fakeBreakUntil = 0;
+  posted.length = 0;
+  const home = await W.onFetch(pageAt({ seq: 8766, liveSeq: 8762 }), PAGE);
+  assert.equal(firstNumber(home), 8755, 'the page comes back numbered after the recording');
+  assert.equal(uris(home)[8], CDN + 'live-8774.ts');
+  assert.equal(firstNumber(home) + 8, 8763, 'its segment that starts where the recording ended (the stream 8770) is the next number');
+  assert.deepEqual(events('vodExit').map((e) => [e.after, e.corrected]), [[8770, 0]], 'read from the segments, and the same as the lengths said');
+  assert.equal(S.vodRun, null);
+  assert.equal(restarts(), 0);
+  checks++;
+  console.log("ok  the recording in place of a pod: entry on the next number, one numbering across renditions, the page back where it ended");
+
+  // --- a channel whose live segments are not all one length (caedrel, ibai): the live count times 2 s says nothing
+  // about the recording's clock, the segments' own starts do. Here live number n starts at 62.033 + 2n - 34
+  reset();
+  const odd = (n) => X0 + 2 * n - 34;
+  await W.onFetch(pageAt({ seq: 4466, liveSeq: 4466, clock: odd }), PAGE); // holds up to the stream's 4480, ending at 62.033 + 8928
+  record(893); // the recording's 892 is 8920..8930 on its clock: it holds that end
+  S.fakeBreakUntil = Date.now() + 60000;
+  posted.length = 0;
+  const oddEntry = await W.onFetch(pageAt({ seq: 4467, liveSeq: 4467, clock: odd }), PAGE);
+  assert.deepEqual(events('vodUsed').map((e) => [e.first, e.again, e.exact]), [[892, 8, true]], 'by the live count it would have looked 34 s past the recording');
+  assert.equal(W.newestNumber(oddEntry), 4481);
+  record(894);
+  await W.onFetch(pageAt({ seq: 4470, liveSeq: 4470, clock: odd }), PAGE);
+  // during the pod one live segment was 6 s long: from here live number n starts at 62.033 + 2n - 30. The recording
+  // ended at 62.033 + 8940, where the stream's 4485 starts; by the lengths it would have been 4487
+  S.fakeBreakUntil = 0;
+  posted.length = 0;
+  const oddBack = await W.onFetch(pageAt({ seq: 4478, liveSeq: 4478, clock: (n) => X0 + 2 * n - 30 }), PAGE);
+  assert.deepEqual(events('vodExit').map((e) => [e.after, e.corrected]), [[4485, 2]]);
+  assert.equal(firstNumber(oddBack) + 7, 4483, "the stream's 4485 is the number after the recording's 4482");
+  checks++;
+  console.log('ok  the recording on a channel with uneven live segments: placed by the stream clock on the way in and on the way back');
+
+  // --- a real pod with every backup inside it: the recording from the first poll, no backup asked while on it
+  reset();
+  await W.onFetch(pageAt({ seq: 8750, liveSeq: 8746 }), PAGE);
+  record(1753);
+  store([...WEB, ...LOW]);
+  for (const type of [...WEB, ...LOW]) playlists.set(type, withAds);
+  posted.length = 0;
+  const pod = await W.onFetch(podWindow({ seq: 8765, liveSeq: 8761, start: T + 30000, ads: 3 }), PAGE);
+  assert.deepEqual(uris(pod), [VOD + '1080p60/1752.ts'], 'with no backup free of ads the player gets the recording, not blank segments');
+  assert.equal(S.break.vod, 1);
+  assert.equal(S.break.swapped, 1);
+  assert.equal(S.break.blanked, 0);
+  assert.deepEqual(S.break.backups.map((x) => x.type + '@' + x.quality), ['recording@1080p60']);
+  await settle();
+  S.contaminatedUntil.clear();
+  playlists.set('popout', live({ seq: 8761, start: T + 32000, count: 15, prefetch: 0 }));
+  asked.length = 0;
+  await W.onFetch(podWindow({ seq: 8765, liveSeq: 8761, start: T + 30000, ads: 46, liveAfter: 4 }), PAGE);
+  assert.equal(S.delivered.source, 'recording:900', 'it stays on the recording to the end of the pod, live segments under it or not');
+  assert.ok(asked.every((url) => url.startsWith(VOD)), 'and asks for no backup meanwhile: ' + asked.join(' '));
+  assert.equal(S.break.tail, 0);
+  // no recording to use: the pod is what it was
+  reset();
+  await W.onFetch(pageAt({ seq: 8750, liveSeq: 8746 }), PAGE);
+  store([...WEB, ...LOW]);
+  for (const type of [...WEB, ...LOW]) playlists.set(type, withAds);
+  await W.onFetch(podWindow({ seq: 8765, liveSeq: 8761, start: T + 30000, ads: 3 }), PAGE);
+  assert.equal(S.break.blanked, 1, 'a channel that keeps no archive: the page playlist with blank segments, as before');
+  assert.equal(S.break.vod, 0);
+  await settle();
+  checks++;
+  console.log('ok  a pod with every backup inside it is served from the recording, and from blank segments where there is none');
+
+  // --- asking for the recording: stream.archiveVideo, a token, the master; and the two ways there is none
+  reset();
+  S.vod = null;
+  recording.video = { id: '900', status: 'RECORDING' };
+  await W.serveVod(PAGE, 'check');
+  await settle();
+  assert.equal(S.vod.id, '900');
+  assert.deepEqual(S.vod.variants.map((v) => v.name), ['1080p60', '360p']);
+  assert.ok(asked.some((url) => url.startsWith('https://usher.ttvnw.net/vod/900.m3u8?') && url.includes('sig=vod')));
+  S.vod = null;
+  recording.video = null;
+  await W.serveVod(PAGE, 'check');
+  await settle();
+  assert.equal(S.vod.id, null);
+  assert.ok(S.vod.why.includes('no archive'), S.vod.why);
+  S.vod = null;
+  recording.video = { id: '900', status: 'RECORDING' };
+  recording.status = 403;
+  await W.serveVod(PAGE, 'check');
+  await settle();
+  assert.equal(S.vod.id, null);
+  assert.ok(S.vod.why.includes('403'), 'a recording only subscribers may ask for: ' + S.vod.why);
   reset();
   network = async () => new Response('');
   scope.postMessage = () => {};
   checks++;
-  console.log("ok  picture-by-picture: the page's own master is kept and it is the last resort after autoplay");
+  console.log('ok  the recording is asked for through stream.archiveVideo, and a channel without one or with a restricted one has none');
 }
 
 console.log(checks + ' checks passed');

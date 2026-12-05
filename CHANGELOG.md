@@ -5,12 +5,14 @@ What changed in each release of getFran AdBlock, newest first. The popup shows t
 
 ## 1.0.13 — 2026-12-05
 
-- Twitch: since early December Twitch serves a midroll to every backup stream at once, so there is often no
-  ad-free stream to switch to and the picture freezes until the ads end. That part is not solved yet, here or in
-  any other blocker. What this release fixes is what came after it: the stream no longer stalls for another 7 to
-  17 seconds, or restarts, when such a break ends.
-- Twitch: the picture-by-picture stream that Twitch itself requests before a midroll is now tried as a last
-  resort, at 360p, when every other backup carries the ad.
+- Twitch: since early December Twitch serves a midroll to every backup stream at once, so there was no ad-free
+  stream to switch to and the picture froze until the ads ended. On channels that keep their past broadcasts,
+  the break is now filled from the channel's own recording of the live stream: the stream itself at your
+  quality, 10 to 20 seconds behind. When a break starts, the last 10 seconds or so play again; after it the
+  stream carries on where the recording left off.
+- Twitch: channels that keep no recordings, or keep them for subscribers only, still freeze during such a
+  break. What changes there is that the stream no longer stalls for another 7 to 17 seconds, or restarts, when
+  the break ends.
 
 ## 1.0.12 — 2026-11-30
 

@@ -66,6 +66,10 @@ const AD_UI_SELECTORS = ['[data-a-target="video-ad-label"]', '[data-a-target="vi
     log: [],
   };
   if (!__RELEASE__) window.__adblockTwitch = state;
+  // development: window.__adblockTwitch.fakeBreak(60) makes the worker serve the next 60 s as a pod with no clean
+  // backup (the broadcast's recording in place of the page playlist), to see the player take it without waiting for
+  // a midroll. Not enumerable: the record and the tests read `state` as data
+  if (!__RELEASE__) Object.defineProperty(state, 'fakeBreak', { value: (seconds, shape) => broadcast({ funcName: 'adblockFakeBreak', value: { seconds, shape } }), enumerable: false });
   const originalFetch = window.fetch;
   const NativeWorker = window.Worker;
   const workers = new Set();
@@ -356,6 +360,10 @@ const AD_UI_SELECTORS = ['[data-a-target="video-ad-label"]', '[data-a-target="vi
         frames: q ? q.totalVideoFrames : null,
         dropped: q ? q.droppedVideoFrames : null,
         w: v ? v.videoWidth : null,
+        // seconds buffered past the clock, and how many buffered ranges: a hole in the buffer shows as a second range
+        buf: v && v.buffered.length ? Math.round((v.buffered.end(v.buffered.length - 1) - v.currentTime) * 10) / 10 : null,
+        ranges: v ? v.buffered.length : null,
+        rate: v ? v.playbackRate : null,
         err: v && v.error ? v.error.code : 0,
         videos: document.querySelectorAll('video').length,
         vis: document.visibilityState === 'visible',
@@ -387,6 +395,7 @@ const AD_UI_SELECTORS = ['[data-a-target="video-ad-label"]', '[data-a-target="vi
     if (!info) return why;
     if (info.rollType === 'PREROLL') why.push('preroll');
     if (info.held) why.push('held ' + info.held);
+    if (info.vod) why.push('recording ' + info.vod); // new on 2026-12-05: every break it serves leaves a record until it has been seen enough
     if (info.merged) why.push('merged ' + info.merged);
     if (info.blanked) why.push('blanked ' + info.blanked);
     if (info.passed) why.push('ad passed ' + info.passed);
