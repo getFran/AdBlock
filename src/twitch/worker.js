@@ -76,7 +76,19 @@
     'query PlaybackAccessToken_Template($login: String!, $isLive: Boolean!, $vodID: ID!, $isVod: Boolean!, $playerType: String!, $platform: String!) { streamPlaybackAccessToken(channelName: $login, params: {platform: $platform, playerBackend: "mediaplayer", playerType: $playerType}) @include(if: $isLive) { value signature __typename } videoPlaybackAccessToken(id: $vodID, params: {platform: $platform, playerBackend: "mediaplayer", playerType: $playerType}) @include(if: $isVod) { value signature __typename }}';
 
   // F-09, this project's order: the types that gave the player's quality in the probe of 2026-10-15 first
-  const BACKUP_TYPES = ['site', 'popout', 'frontpage', 'mobile_web', 'embed'];
+  // Twitch's own apps (2026-12-05). A live token asked with the client id of the Android, iOS or TV app and no
+  // account opens a session that the midroll does not reach: the full ladder, the live edge, no ad segment, while the
+  // anonymous web session next to it lists the whole pod (APP_BACKUPS below has the measurements). The platform
+  // variable alone does nothing (site@android with the web client id carries the ads, 2026-10-24 and Purple's #113):
+  // it is the client id that says which app is asking. These go first in the chain; the web types stay behind them
+  const APP_CLIENTS = {
+    'app:android': { id: 'kd1unb4b3q4t58fwlpcbzcbnm76a8fp', platform: 'android' },
+    'app:ios': { id: '85lcqzxpb9bqu9z6ga1ol55du', platform: 'ios' },
+    'app:tv': { id: 'ue6666qo983tsx6so1t0vnawi233wa', platform: 'android_tv' },
+  };
+  const APP_BACKUPS = Object.keys(APP_CLIENTS);
+  const APP_ALIVE_MS = 8000; // the first app session's playlist is read this often from the channel load on
+  const BACKUP_TYPES = [...APP_BACKUPS, 'site', 'popout', 'frontpage', 'mobile_web', 'embed'];
   const LOW_QUALITY_TYPE = 'autoplay'; // 360p, requested with platform android; never pinned
   // ANSWERED on 2026-10-24, do not re-litigate: the 360p ceiling AND the immunity to an ad pod both belong to the
   // preview player types, so no token is ever both clean and full quality. test/twitch-ladders.mjs showed autoplay
@@ -846,10 +858,46 @@
     throw new Error('PlaybackAccessToken ' + playerType + ': ' + (full.error || persisted.error));
   }
 
+  // a live token asked as one of Twitch's apps: its client id, no Authorization, no device id, no cookies; the
+  // persisted query first, the full one when it gives no token (as F-07)
+  async function appAccessToken(channel, app) {
+    const variables = { isLive: true, login: channel, isVod: false, vodID: '', playerType: 'site', platform: app.platform };
+    const bodies = [
+      { operationName: 'PlaybackAccessToken', variables, extensions: { persistedQuery: { version: 1, sha256Hash: PLAYBACK_ACCESS_TOKEN_HASH } } },
+      { operationName: 'PlaybackAccessToken_Template', query: PLAYBACK_ACCESS_TOKEN_QUERY, variables },
+    ];
+    let error = '';
+    for (const body of bodies) {
+      const response = await request(GQL_URL, { method: 'POST', credentials: 'omit', headers: { 'Client-ID': app.id, 'Content-Type': 'text/plain;charset=UTF-8' }, body: JSON.stringify(body) });
+      const text = await response.text();
+      try {
+        const answer = JSON.parse(text);
+        const access = answer && answer.data && answer.data.streamPlaybackAccessToken;
+        if (access && access.value && access.signature) return { token: access.value, signature: access.signature };
+        error = (answer && answer.errors && answer.errors[0] && answer.errors[0].message) || 'no token in answer: ' + text.slice(0, 80);
+      } catch {
+        error = 'GQL HTTP ' + response.status + ': ' + text.slice(0, 80);
+      }
+    }
+    throw new Error('PlaybackAccessToken as ' + app.platform + ': ' + error);
+  }
+
   // F-08: the usher URL of a backup is the page's own usher request with token, sig and p replaced
-  function usherUrl(channel, access, original) {
+  // `own`: a session that is not the page's (one asked as an app). The page's query says who is asking as loudly as
+  // the token does (platform=web, and acmb is {"ClientApp":"twilight",...}): an app token sent to usher inside the
+  // page's query came back with the pod stitched in (reventxz and teshrak, 2026-12-05 16:47Z, app:android=ads at
+  // both), and with the short query below it stays out of it. Only the codecs the player takes are kept
+  function usherUrl(channel, access, original, own) {
     const replaced = { token: encodeURIComponent(access.token), sig: encodeURIComponent(access.signature), p: String(Math.floor(Math.random() * 1e7)) };
-    if (original) {
+    let codecs = 'avc1';
+    if (own) {
+      try {
+        codecs = new URL(original).searchParams.get('supported_codecs') || codecs;
+      } catch {
+        // no page usher URL to read them from
+      }
+    }
+    if (original && !own) {
       try {
         const url = new URL(original);
         const path = url.pathname.startsWith('/api/v2/') ? '/api/v2/channel/hls/' : '/api/channel/hls/';
@@ -873,7 +921,7 @@
     return (
       'https://usher.ttvnw.net/api/channel/hls/' + encodeURIComponent(channel) + '.m3u8?allow_source=true&fast_bread=true&p=' + replaced.p +
       '&player_backend=mediaplayer&playlist_include_framerate=true&reassignments_supported=false&sig=' + replaced.sig +
-      '&supported_codecs=avc1&token=' + replaced.token
+      '&supported_codecs=' + encodeURIComponent(codecs) + '&token=' + replaced.token
     );
   }
 
@@ -893,8 +941,9 @@
     const channel = state.channel;
     const started = Date.now();
     try {
-      const access = await playbackAccessToken(channel, type, platformOf(type));
-      const master = await (await request(usherUrl(channel, access, state.usherUrl))).text();
+      const app = APP_CLIENTS[type];
+      const access = app ? await appAccessToken(channel, app) : await playbackAccessToken(channel, type, platformOf(type));
+      const master = await (await request(usherUrl(channel, access, state.usherUrl, !!app))).text();
       const variants = parseVariants(master);
       if (channel !== state.channel) return; // the player moved to another channel meanwhile
       if (!variants.length) {
@@ -940,7 +989,8 @@
       const timer = setTimeout(() => resolve(Date.now() - started), maxMs);
       const settled = (type) => {
         left--;
-        if (left > 0 && !(type === LOW_QUALITY_TYPE && state.backups.has(LOW_QUALITY_TYPE))) return;
+        // since 2026-12-05 the masters a cold break can use are the app sessions' (asked without the page, in ~0.3 s)
+        if (left > 0 && !((type === LOW_QUALITY_TYPE || APP_BACKUPS.includes(type)) && state.backups.has(type))) return;
         clearTimeout(timer);
         resolve(Date.now() - started);
       };
@@ -1363,6 +1413,41 @@
       state.liveAhead = ahead;
       state.sequenceShifts.clear();
     }
+  }
+
+  // An app session that is only opened (its master asked) and first read when the pod begins is born inside the pod
+  // like any web session: MEDIA-SEQUENCE 0 and a stitched ad at its first read, whether its token was asked with the
+  // channel (reventxz 16:47Z and 17:03Z, teshrak 16:47Z) or at the pod's first poll (reventxz 17:48Z, ready in
+  // 292 ms). The ones that stayed out of every pod measured were being read all along, or were first read some
+  // seconds into it. So the first app session is kept alive: its playlist at the player's quality is read every
+  // APP_ALIVE_MS from the channel load on, and the chain finds a running session when the pod comes
+  let appAliveTimer = null;
+  function keepAppAlive() {
+    clearTimeout(appAliveTimer);
+    if (!state.channel) return;
+    appAliveTimer = setTimeout(async () => {
+      try {
+        const type = APP_BACKUPS[0];
+        const master = state.backups.get(type);
+        if (!master) createStreamAccess(type);
+        else if (state.adState === 'idle') {
+          // outside a pod only: inside one the chain reads it at every poll
+          const variant = pickVariant(master.variants, { quality: state.quality || '' });
+          if (variant) {
+            const response = await request(variant.url);
+            const text = response.ok ? await response.text() : '';
+            if (!response.ok) state.backups.delete(type);
+            else {
+              master.reads = (master.reads || 0) + 1;
+              if (master.reads === 1 || !isCleanBackup(text)) log('app session ' + type + ' kept alive: read ' + master.reads + (isCleanBackup(text) ? ', clean' : ', WITH an ad of its own (' + detectAds(text).class + ')'));
+            }
+          }
+        }
+      } catch {
+        // the next round tries again
+      }
+      keepAppAlive();
+    }, APP_ALIVE_MS);
   }
 
   // --- the player (player.ts) --------------------------------------------------------------------------
@@ -1896,6 +1981,7 @@
       state.vod = null;
       prewarmBackups('channel load');
       createVodAccess();
+      keepAppAlive();
     } catch (e) {
       log('master handling failed: ' + ((e && e.stack) || e));
     }

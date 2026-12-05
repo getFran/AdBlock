@@ -224,6 +224,12 @@ check('summarize reports the roll type and the ad segment count for the logs', (
   assert.ok(low >= 110 && low < 1000, "autoplay's master ends the wait with a token still in flight: " + low + ' ms');
   S.backups.clear();
   S.pendingAccess.clear();
+  S.pendingAccess.set('app:android', later(60, () => S.backups.set('app:android', { variants: [] })));
+  S.pendingAccess.set('site', new Promise(() => {}));
+  const asApp = await W.awaitBackupMasters(2500);
+  assert.ok(asApp >= 50 && asApp < 1000, "an app session's master ends it too: " + asApp + ' ms');
+  S.backups.clear();
+  S.pendingAccess.clear();
   S.pendingAccess.set('site', later(60));
   const failed = await W.awaitBackupMasters(2500);
   assert.ok(failed >= 50 && failed < 1000, 'every token settled without a master: no more waiting: ' + failed + ' ms');
@@ -363,6 +369,7 @@ check('live sequence: a backup numbers as the stream, the page after a pod 14 ab
   const asked = [];
   const PAGE = 'https://eus23.playlist.ttvnw.net/v1/playlist/page.m3u8';
   const WEB = ['site', 'popout', 'frontpage', 'mobile_web', 'embed'];
+  const APP = ['app:android', 'app:ios', 'app:tv'];
   const LOW = ['autoplay', 'picture-by-picture'];
   const variantUrl = (type) => HOST + 'backup-' + type + '.m3u8';
   const master = (type) => {
@@ -397,14 +404,23 @@ check('live sequence: a backup numbers as the stream, the page after a pod 14 ab
     bytes.set([0x47, 0x41, 0x01, 0x10, 0x00, 0x00, 0x01, 0xe0, 0x00, 0x00, 0x80, 0x80, 0x05, 0x21 | hi, (pts >> 22) & 0xff, ((pts >> 14) & 0xfe) | 1, (pts >> 7) & 0xff, ((pts << 1) & 0xfe) | 1], 188);
     return bytes;
   };
-  network = async (input) => {
+  const APPS = { kd1unb4b3q4t58fwlpcbzcbnm76a8fp: 'app:android', '85lcqzxpb9bqu9z6ga1ol55du': 'app:ios', ue6666qo983tsx6so1t0vnawi233wa: 'app:tv' };
+  const appRequests = [];
+  network = async (input, init) => {
     const url = String((input && input.url) || input);
     asked.push(url);
+    if (url.startsWith('https://gql.twitch.tv/')) {
+      // a token asked from the worker itself: one of the apps. Its backup type goes in the token so that the master
+      // and the playlist of this fake are that type's
+      appRequests.push({ headers: { ...(init && init.headers) }, credentials: init && init.credentials, variables: JSON.parse(init.body).variables });
+      const app = APPS[init.headers['Client-ID']];
+      return new Response(JSON.stringify({ data: { streamPlaybackAccessToken: app ? { value: JSON.stringify({ player_type: app }), signature: 'app' } : null } }));
+    }
     if (url.startsWith('https://usher.ttvnw.net/vod/')) return recording.status === 200 ? new Response(vodMaster()) : new Response('[{"error":"Forbidden"}]', { status: recording.status });
     if (url.startsWith('https://usher.ttvnw.net/')) return new Response(master(JSON.parse(new URL(url).searchParams.get('token')).player_type));
     if (url.startsWith(VOD) && url.endsWith('index-dvr.m3u8')) return new Response(vodPlaylist());
     if (clockOf.has(url)) return new Response(tsHead(clockOf.get(url)));
-    const type = [...WEB, ...LOW].find((t) => url === variantUrl(t));
+    const type = [...APP, ...WEB, ...LOW].find((t) => url === variantUrl(t));
     return type && playlists.has(type) ? new Response(playlists.get(type)) : new Response('', { status: 404 });
   };
   scope.postMessage = (message) => {
@@ -458,6 +474,7 @@ check('live sequence: a backup numbers as the stream, the page after a pod 14 ab
     playlists.clear();
     posted.length = 0;
     asked.length = 0;
+    appRequests.length = 0;
   };
 
   // a window pinned at the pod: `ads` ad segments from `seq`, then `liveAfter` live segments under them
@@ -491,12 +508,13 @@ check('live sequence: a backup numbers as the stream, the page after a pod 14 ab
   const before = await W.onFetch(live({ seq: 4592, liveSeq: 4588, start: T, count: 15, prefetch: 0 }), PAGE);
   assert.equal(firstNumber(before), 4588, 'the page before the break, in the stream count');
   assert.deepEqual(S.delivered, { source: 'page', newest: 4602 });
-  store([...WEB, ...LOW]);
-  for (const type of [...WEB, ...LOW]) playlists.set(type, withAds);
+  store([...APP, ...WEB, ...LOW]);
+  for (const type of [...APP, ...WEB, ...LOW]) playlists.set(type, withAds);
   const pod1 = await W.onFetch(podWindow({ seq: 4607, liveSeq: 4603, start: T + 30000, ads: 20 }), PAGE);
   assert.equal(firstNumber(pod1), 4603, "the pod's first number is the one of the segment it replaced");
   assert.equal(S.break.blanked, 1, 'every type came with ads: the page playlist, its ad segments answered blank');
   assert.deepEqual(S.break.verdicts.site, { ads: 1 });
+  assert.deepEqual(S.break.verdicts['app:android'], { ads: 1 }, 'the app sessions are asked too, first');
   assert.deepEqual(S.break.verdicts.autoplay, { ads: 1 });
   assert.deepEqual(S.break.verdicts['picture-by-picture'], { ads: 1 }, 'picture-by-picture is asked too, after autoplay');
   assert.equal(S.delivered.source, 'page');
@@ -563,14 +581,15 @@ check('live sequence: a backup numbers as the stream, the page after a pod 14 ab
   console.log('ok  the next break: a clean backup and the page after it number level with what the player holds');
 
   // --- picture-by-picture: the page's own master is kept, and it is the last resort after autoplay
+  await settle();
   reset();
   playlists.set('picture-by-picture', live({ seq: 4590, start: T + 2000, count: 15, prefetch: 0 }));
   const answer = await scope.fetch(usher('picture-by-picture'));
   assert.equal(await answer.text(), '', 'the mini player still gets an empty master');
   assert.equal(S.backups.get('picture-by-picture').origin, 'page', "the page's own picture-by-picture master is kept as a backup");
   await W.onFetch(live({ seq: 4592, liveSeq: 4588, start: T, count: 15, prefetch: 0 }), PAGE);
-  store([...WEB, 'autoplay']);
-  for (const type of [...WEB, 'autoplay']) playlists.set(type, withAds);
+  store([...APP, ...WEB, 'autoplay']);
+  for (const type of [...APP, ...WEB, 'autoplay']) playlists.set(type, withAds);
   posted.length = 0;
   const picture = await W.onFetch(podWindow({ seq: 4607, liveSeq: 4603, start: T + 30000, ads: 2 }), PAGE);
   assert.equal(firstNumber(picture), 4590, 'with every other type inside the pod the player gets picture-by-picture');
@@ -588,6 +607,53 @@ check('live sequence: a backup numbers as the stream, the page after a pod 14 ab
   await settle();
   checks++;
   console.log("ok  picture-by-picture: the page's own master is kept and it is the last resort after autoplay");
+
+  // --- a session opened as one of Twitch's apps: asked first, with that app's client id and nothing of the viewer's
+  await settle();
+  reset();
+  S.gqlHeaders = { Authorization: 'OAuth viewer', 'X-Device-Id': 'device', 'Client-Integrity': 'integrity' };
+  S.usherUrl = 'https://usher.ttvnw.net/api/v2/channel/hls/reventxz.m3u8?acmb=eyJDbGllbnRBcHAiOiJ0d2lsaWdodCJ9&allow_source=true&platform=web&play_session_id=abc&supported_codecs=av1,h265,h264&sig=page&token=%7B%22player_type%22%3A%22site%22%7D';
+  await W.onFetch(live({ seq: 4592, liveSeq: 4588, start: T, count: 15, prefetch: 0 }), PAGE);
+  store(WEB);
+  for (const type of WEB) playlists.set(type, withAds);
+  playlists.set('app:android', live({ seq: 4594, start: T + 12000, count: 15, prefetch: 0 })); // the live edge, no ad
+  // the app sessions are asked for at the pod's first poll, which waits for the first of them
+  asked.length = 0;
+  const viaApp = await W.onFetch(podWindow({ seq: 4607, liveSeq: 4603, start: T + 30000, ads: 2 }), PAGE);
+  assert.deepEqual(S.backups.get('app:android').variants.map((v) => v.name), ['1080p60'], 'an app session has the full ladder');
+  const asApp = appRequests.find((r) => r.headers['Client-ID'] === 'kd1unb4b3q4t58fwlpcbzcbnm76a8fp');
+  assert.ok(asApp, 'its token is asked with the Android app client id');
+  assert.deepEqual(Object.keys(asApp.headers).sort(), ['Client-ID', 'Content-Type'], "and with none of the viewer's headers");
+  assert.equal(asApp.credentials, 'omit');
+  assert.deepEqual([asApp.variables.playerType, asApp.variables.platform], ['site', 'android']);
+  const appMaster = asked.find((url) => url.startsWith('https://usher.ttvnw.net/') && url.includes('sig=app'));
+  assert.ok(appMaster, 'its master comes from usher with that token');
+  const appQuery = new URL(appMaster).searchParams;
+  assert.ok(!appQuery.has('acmb') && !appQuery.has('platform') && !appQuery.has('play_session_id'), "in a query of its own: the page's says platform=web and names the web app, and usher then stitches the pod in");
+  assert.equal(appQuery.get('supported_codecs'), 'av1,h265,h264', 'with the codecs the player takes');
+  assert.equal(firstNumber(viaApp), 4594, 'the pod is answered with the app session from its first poll: the live edge at the player quality');
+  assert.equal(S.break.backups[S.break.backups.length - 1].type, 'app:android');
+  assert.equal(S.pinnedType, 'app:android', 'and it goes first from then on');
+  assert.ok(!asked.some((url) => WEB.some((type) => url === variantUrl(type))), 'clean, so no web type is asked');
+  assert.equal(restarts(), 0);
+  // the next poll of the pod: the session it is on, alone
+  await settle();
+  asked.length = 0;
+  await W.onFetch(podWindow({ seq: 4607, liveSeq: 4603, start: T + 30000, ads: 4 }), PAGE);
+  assert.deepEqual(asked, [variantUrl('app:android')]);
+  // an app session inside the pod after all: the web types are asked, each inside the page's own query
+  await settle();
+  S.contaminatedUntil.clear();
+  for (const type of APP) playlists.set(type, withAds);
+  asked.length = 0;
+  await W.onFetch(podWindow({ seq: 4607, liveSeq: 4603, start: T + 30000, ads: 6 }), PAGE);
+  await settle();
+  assert.ok(asked.some((url) => url.startsWith('https://usher.ttvnw.net/api/v2/') && url.includes('acmb=') && !url.includes('sig=app')), "a web backup still goes inside the page's query");
+  S.gqlHeaders = {};
+  S.usherUrl = null;
+  await settle();
+  checks++;
+  console.log("ok  a backup asked as one of Twitch's apps: its client id, none of the viewer's headers, first in the chain");
 
   // --- where a segment starts on the stream's clock, from its first bytes
   assert.ok(Math.abs(W.tsStart(tsHead(16562.033)) - 16562.033) < 1e-4, 'MPEG-TS: the PTS of the first video PES packet');
