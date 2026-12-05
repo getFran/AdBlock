@@ -1,6 +1,6 @@
 ---
 name: pendientes
-description: Lo que quedó sin verificar o sin documentar al cerrar una sesión; se lee al abrir y se tacha al resolverse. Actualizado el 2026-12-05 por la tarde (Twitch: la 1.0.13 con la grabación del directo, sin publicar y a la espera de los primeros cortes en la pestaña de Fran; una pregunta abierta sobre los VOD de suscriptores; YouTube en el PC del trabajo sigue abierto).
+description: Lo que quedó sin verificar o sin documentar al cerrar una sesión; se lee al abrir y se tacha al resolverse. Actualizado el 2026-12-05 por la noche (Twitch: sesiones como app de Twitch a medias en la rama app-sessions, T0; la 1.0.13 con la grabación del directo, sin publicar; una pregunta abierta sobre los VOD de suscriptores; YouTube en el PC del trabajo).
 metadata:
   type: project
 ---
@@ -14,6 +14,16 @@ Al cerrarlo, quitarlo de aquí (si deja lección, va a su memoria o al `CLAUDE.m
 hacer él va marcado **(Fran)**.
 
 ## Pendiente a 2026-12-05
+
+T0. **Tiempo real durante el corte: a medias, en la rama `app-sessions`** (memoria
+   `twitch-sesiones-como-app-de-twitch`). Fran, el 5 por la tarde, ante la elección entre repetir 10-16 s o esperar
+   12: *"por preferir quiero que el directo continue a tiempo real y sin cortes"*. Las sesiones pedidas como las apps de
+   Twitch lo dan fuera de la extensión (limpias en cinco pods reales) y **dentro de la extensión volvieron con anuncio
+   4 de 4**; la causa no está encontrada. Fran apagó el PC (*"en otro momento seguimos"*) con dos pruebas esperando
+   al midroll de las 18:03Z: la sonda de la ventana de entrada y la sesión mantenida viva. Retomar por ahí, en la
+   rama; **no fusionar a `main` sin un `app:android=clean` dentro de la extensión en un pod real**. Mientras tanto
+   lo que hay en `main` es la grabación (se repiten 10-16 s al entrar): no ha elegido entre repetir y esperar, y no
+   hace falta que elija si esto sale.
 
 T1. **(Fran) Recargar la extensión en `chrome://extensions`** (el `dist/` lleva el build de la tarde del 2026-12-05,
    con la grabación del directo) y F5 en las pestañas de Twitch abiertas. Se cierra cuando el popup diga **1.0.13**.
