@@ -1,6 +1,6 @@
 ---
 name: pendientes
-description: Lo que quedó sin verificar o sin documentar al cerrar una sesión; se lee al abrir y se tacha al resolverse. Actualizado el 2026-11-24 (anuncios en YouTube en la cuenta de Fran, a la espera del registro ad-shown).
+description: Lo que quedó sin verificar o sin documentar al cerrar una sesión; se lee al abrir y se tacha al resolverse. Actualizado el 2026-12-05 (Twitch: la 1.0.13 preparada sin publicar, a la espera de los primeros cortes en la pestaña de Fran; YouTube en el PC del trabajo sigue abierto).
 metadata:
   type: project
 ---
@@ -13,7 +13,48 @@ extensión, forzar un registro), y la siguiente sesión tiene que saber qué que
 Al cerrarlo, quitarlo de aquí (si deja lección, va a su memoria o al `CLAUDE.md`) y commitear. Lo que Fran tiene que
 hacer él va marcado **(Fran)**.
 
-## Pendiente a 2026-11-24
+## Pendiente a 2026-12-05
+
+T1. **(Fran) Recargar la extensión en `chrome://extensions`** (el `dist/` ya lleva el build del 2026-12-05) y F5 en
+   las pestañas de Twitch abiertas. Se cierra cuando el popup diga **1.0.13**.
+
+T2. **Los primeros midrolls con la 1.0.13 en la pestaña de Fran.** Desde ~el 1 de diciembre el midroll llega a todos
+   los tokens y el player pasa el pod congelado (memoria `twitch-el-midroll-llega-a-todos-los-tokens`); eso sigue
+   igual. Lo que hay que leer en `npm run records -- --since=2026-12-05`:
+   - **el final del corte**: `pageKept` (o `pageRebased live` si hubo respaldo hasta el final), `tail=N`, y **ningún**
+     `stallRestart why=clock` ni `sequenceRestart` en los 30 s siguientes; en las muestras, sin tramo `paused` tras
+     volver el directo. Se cierra con tres cortes así. Si vuelve a pararse, lo primero son las playlists del registro:
+     `newest` de cada `delivered` alrededor del fin del corte, que no debe bajar.
+   - **`verdicts`**: qué contestó `picture-by-picture(page)` (el master que pide la propia página antes del midroll).
+     `clean` → hay fuente a 360p y el corte debería salir `swapped` con `picture-by-picture@360p` en la cadena en vez
+     de `blanked`; mirar entonces si lleva audio y cómo queda el cambio 1080p → 360p → 1080p. `ads` → no queda fuente
+     conocida, **se quita `picture-by-picture` de la cadena** y toca T4. La primera medida ya salió `ads` (pasada de
+     Playwright del 5, reventxz 12:03Z, sin sesión): la esperanza es poca.
+
+T3. **La 1.0.13 está en `main` sin publicar** (versión y entrada del changelog puestas; ni tag ni release). No se
+   publicó porque el arreglo del final del corte solo está visto en tests, en la reproducción con playlists grabadas y
+   en una pasada de Playwright sin sesión, y `picture-by-picture` es una hipótesis. Con T2 en verde:
+   `node scripts/publish.mjs <PAT>`. **Si llega el lunes antes**, la Action publicará la 1.0.14 con las listas y con
+   todo esto dentro; la entrada de la 1.0.13 se queda en el changelog aunque no exista esa release.
+
+T4. **Qué enseñar durante el pod si no hay fuente limpia** (decisión de Fran, sin tomar): hoy es la última imagen
+   congelada con el spinner de Twitch 80-150 s. Alternativas: un aviso encima del player que diga que es un corte de
+   anuncios y cuánto queda (cambio visual: se le enseña en local antes de subirlo), o dejar pasar el anuncio. Solo
+   tiene sentido plantearlo cuando T2 diga qué hace `picture-by-picture`.
+
+T5. **La espera a los tokens de la 1.0.4 sigue sin verse en vivo** (`awaitBackupMasters`, `no backup master yet:
+   waited N ms`): necesita un preroll cuya primera playlist llegue antes que cualquier master de respaldo. La otra
+   mitad sí se vio el 2026-12-04 (teshrak 10:27Z): los seis tipos con anuncio en el primer poll, `passed=1`, el
+   player frío recibió la playlist con el anuncio en vez de blancos y arrancó solo a los 28 s, sin negro indefinido y
+   sin reinicio; no arrancó en `autoplay` porque desde diciembre también viene con anuncio.
+
+**Cerrados el 2026-12-05 con registros que ya estaban en la carpeta:** la recarga de la 1.0.8 y su primer midroll en
+la pestaña de Fran (el 27 de noviembre, ya con la 1.0.11: once midrolls de teshrak y tres de esportmaniacos, todos
+`swapped`, `pageRebased live` de −1 a −3 al final, 0 reinicios y 0 parones), y el recorte por encima de 8 MB (el
+registro de las 12:33Z del 4 de diciembre: 8,00 MB, nueve cortes anteriores con `playlists: []` y
+`playlistsTrimmed: 80`, el último con sus 80, `worker.recent` 36, 900 muestras, 2.000 eventos).
+
+## Pendiente desde el 2026-11-24
 
 0c. **Anuncios en YouTube en la cuenta de Fran el 2026-11-24, sin registro que los explique.** Lo dijo esa tarde ("me han
    salido anuncios en youtube hoy"). Lo que se descartó esa sesión: las reglas de YouTube del Base vivo de AdGuard no
@@ -54,31 +95,3 @@ hacer él va marcado **(Fran)**.
    release y YouTube vuelva sin anuncios; si con la última sigue igual, es la política o el Chrome de allí, y la
    prueba es `chrome://policy` y `chrome://extensions` (¿aparece y está activa?).
 
-0. **(Fran) Recargar la extensión en `chrome://extensions`** con el `dist/` de la 1.0.8 (`npm run build` hecho el
-   2026-11-21 con la numeración por `LIVE-SEQUENCE`; `npm test`, `npm run smoke` y `npm run probe` en verde). Una
-   pestaña de Twitch que ya estuviera abierta necesita además F5. Se cierra cuando el popup diga 1.0.8. Hasta entonces
-   el "desync" tras cada midroll sigue.
-
-0b. **El primer midroll real con la 1.0.8 salió bien, pero en la pestaña de Fran está por ver.** El 21 a las 13:03Z
-   `npm run verify -- twitch --seconds=900` cazó uno en teshrak (720p60, pod=1, 100 s, 28/28 `swapped`, 0 `held`):
-   el primer backup entró con `shift +0` y ningún `sequence back` (en la 1.0.7 ese mismo canal reiniciaba en el
-   primer poll), la página se renumeró `-1 by LIVE-SEQUENCE`, 0 reinicios, 0 parones, sin UI de anuncio y el reloj
-   avanzó 10,1 s en los 10 s siguientes al corte (`=> BLOCKED`). El registro del `verify` se quedó en la carpeta
-   temporal de Playwright, así que no hay JSON que releer. Se cierra del todo cuando Fran, con la 1.0.8 recargada,
-   pase un midroll sin ver el directo rebobinarse al acabar el anuncio; si un corte vuelve a dejar registro con
-   `sequence restart`, lo primero es el log del worker en el primer poll (`backup X lists nothing past N`) y comprobar
-   en sus playlists que `LIVE-SEQUENCE` sigue igualando el `MEDIA-SEQUENCE` de los backups.
-
-1. **Verificar el recorte nuevo por encima de 8 MB** (`496fd56`, lógica sencilla pero sin ejercitar; el mayor de hoy pesó
-   5,6 MB con dos cortes). Solo lo dispara una pestaña con muchos cortes: la del 2 de noviembre llevaba 17 y sin recortar
-   habría rondado los 17 MB. Se cierra si en un registro así los `breakEnds` anteriores al último traen `playlists: []` con
-   `playlistsTrimmed: N`, el último conserva las suyas, `worker.recent` pasa de 10 (hasta 80), `samples` llega a 900 y
-   `events` no se corta en 500, y el fichero no pasa de 8 MB.
-
-2. **El pase del anuncio y la espera a los tokens siguen sin verse en vivo** (1.0.4). El preroll del 5 (zeling) salió
-   bien, pero los seis tokens llegaron 240 ms antes que la primera playlist y la cadena no necesitó ni `awaitBackupMasters`
-   ni `passed`. Solo los ejercita un preroll en el que la primera playlist gane a los tokens (el 31 fue así: playlist a los
-   800 ms del master, tokens después). Su registro cae siempre (`preroll` es pega). Se cierra si en uno así el player frío
-   recibe la playlist con anuncio (`passed=N`, evento `adPassedThrough`) en vez de blancos, arranca en `autoplay` 360p y no
-   hay negro ni reinicio por `no data`. Si vuelve a quedarse en negro, lo primero es el log del worker
-   (`no backup master yet: waited N ms`).

@@ -13,6 +13,7 @@ const verbose = args.includes('--verbose');
 
 const files = fs.readdirSync(dir).filter((f) => f.startsWith('twitch-') && f.endsWith('.json')).sort();
 const hhmmss = (ms) => new Date(ms).toISOString().slice(11, 19);
+const secs = (t) => (typeof t === 'number' ? t.toFixed(1) : 'none');
 const runs = (list, key) => {
   const out = [];
   for (const item of list) {
@@ -83,10 +84,14 @@ for (const file of files) {
     const seqBacks = counts.sequenceBack || 0;
     console.log(`    polls=${b.polls} swapped=${b.swapped} held=${b.held} merged=${b.merged} blanked=${b.blanked} passed=${b.passed || 0} blankListed=${b.blankListed} blankAnswered=${b.blankAnswered}  shifts=${shifts.join('/')}  offQuality=${offQuality}  sourceChanges=${chain.length - 1}  workerRestarts=${seqRestarts}${seqBacks ? ' stepsBack=' + seqBacks : ''}`);
     console.log(`    chain: ${chain.map((x) => `${x.k}x${x.n}`).join(' > ')}`);
+    // what each backup type answered over the break (since 2026-12-05; picture-by-picture(page) is the master the page
+    // asked for itself) and the polls served from the page playlist once live segments followed the pod
+    if (b.verdicts && Object.keys(b.verdicts).length) console.log(`    verdicts: ${Object.entries(b.verdicts).map(([type, v]) => `${type} ${Object.entries(v).map(([k, n]) => `${k}=${n}`).join('/')}`).join('  ')}${b.tail ? `  tail=${b.tail}` : ''}`);
     console.log(`    events: ${JSON.stringify(counts)}`);
-    for (const e of ev) if (['PlayerError', 'PlayerRecoverableError', 'playerState', 'sequenceRestart', 'sequenceBack', 'backupHeld', 'pageRebased', 'adUi', 'blankInserted', 'backupsAwaited', 'adPassedThrough', 'stallRestart'].includes(e.type)) console.log(`      ${hhmmss(e.at)} ${e.type} ${JSON.stringify({ ...e, type: undefined, at: undefined })}`);
+    for (const e of ev) if (['PlayerError', 'PlayerRecoverableError', 'playerState', 'sequenceRestart', 'sequenceBack', 'backupHeld', 'pageRebased', 'pageKept', 'pageTail', 'adUi', 'blankInserted', 'backupsAwaited', 'adPassedThrough', 'stallRestart'].includes(e.type)) console.log(`      ${hhmmss(e.at)} ${e.type} ${JSON.stringify({ ...e, type: undefined, at: undefined })}`);
     if (!samples.length) console.log('    samples: NONE in window');
-    else console.log(`    samples=${samples.length}${partial ? ' (cut at the save)' : ''} covered=${!!covered} clockStill<=${clockMax}s pictureStill<=${picMax}s paused=${paused} ready<3=${lowReady} adUi=${adUi} hidden=${hidden} err=${errs} videos<=${videos} frames ${samples[0].frames}->${samples[samples.length - 1].frames}  t ${samples[0].t.toFixed(1)}->${samples[samples.length - 1].t.toFixed(1)}`);
+    // a sample taken with no <video> in the page (a channel change mid-break) has a null clock
+    else console.log(`    samples=${samples.length}${partial ? ' (cut at the save)' : ''} covered=${!!covered} clockStill<=${clockMax}s pictureStill<=${picMax}s paused=${paused} ready<3=${lowReady} adUi=${adUi} hidden=${hidden} err=${errs} videos<=${videos} frames ${samples[0].frames}->${samples[samples.length - 1].frames}  t ${secs(samples[0].t)}->${secs(samples[samples.length - 1].t)}`);
     if (samples.length) console.log(`    width: ${widths}`);
     for (const x of restarts) console.log(`    RESTART ${hhmmss(x.at)} ${JSON.stringify(x)}`);
     if (verbose) for (const x of b.backups || []) console.log(`      ${hhmmss(x.at)} ${label(x)} +${x.shift}`);

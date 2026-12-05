@@ -2,7 +2,7 @@
 // Live verification of dist/ in a real browser with the extension loaded unpacked.
 //
 //   node test/verify.mjs [generic|youtube|twitch|all] [--channel=msedge|chromium|chrome] [--headless=true]
-//                        [--seconds=120] [--twitch=<login>] [--video=<youtube id>] [--keep-profile]
+//                        [--seconds=120] [--twitch=<login>] [--breaks=1] [--video=<youtube id>] [--keep-profile]
 //
 // Default browser: Playwright's Chromium (--channel=chromium, which brings H.264/AAC; branded Chrome >= 137 refuses
 // --load-extension and Edge is not installed). Each run starts from a fresh profile under test/profiles/ unless
@@ -31,6 +31,9 @@ const flag = (name) => args.includes(`--${name}`);
 const CHANNEL = opt('channel', 'chromium');
 const HEADLESS = opt('headless', 'false') === 'true';
 const SECONDS = Number(opt('seconds', 120));
+// --breaks=2 keeps watching a channel past its first complete break: a new session usually opens with a preroll, and
+// the break worth seeing is the midroll after it
+const BREAKS = Number(opt('breaks', 1));
 const CLIENT_ID = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
 
 const say = (...a) => console.log(...a);
@@ -390,14 +393,17 @@ async function twitchSample(page) {
 }
 
 // the stretches where the video did not move while not paused, from the samples: [{from, to, seconds}].
-// key 't' is the clock (currentTime); 'frames' the decoded frames: a picture frozen while the clock runs
-function stalls(samples, key = 't') {
+// key 't' is the clock (currentTime); 'frames' the decoded frames: a picture frozen while the clock runs.
+// With `paused`, the Twitch player's own buffering pause counts too: with no backup free of ads the player waits out
+// the pod paused on blank segments, which the unpaused count reads as 0 s (2026-12-05: a break frozen 14 s read
+// "longest clock stall 0 s" and BLOCKED)
+function stalls(samples, key = 't', paused = false) {
   const out = [];
   let run = null;
   for (let i = 1; i < samples.length; i++) {
     const a = samples[i - 1];
     const b = samples[i];
-    const still = a[key] != null && b[key] != null && b[key] === a[key] && b.paused === false && a.paused === false;
+    const still = a[key] != null && b[key] != null && b[key] === a[key] && (paused || (b.paused === false && a.paused === false));
     if (still) {
       if (!run) run = { from: a.at, to: b.at, t: b.t };
       else run.to = b.at;
@@ -441,7 +447,7 @@ async function watchTwitchChannel({ context, sw, login, seconds, blockedAll, req
     const s = await twitchSample(page);
     samples.push(s);
     if (s.adUi && s.adUi.length && !(samples[samples.length - 2] || {}).adUi?.length) say(`  !! ad UI visible at ${Math.round((s.at - started) / 1000)} s: ${s.adUi.join(', ')}`);
-    if (s.breakEnds > 0 && lastBreakEnd === null) lastBreakEnd = s.at;
+    if (s.breakEnds >= BREAKS && lastBreakEnd === null) lastBreakEnd = s.at;
     if (s.breaks > s.breakEnds) lastBreakEnd = null; // a break (or the same one again) is running
     if (Date.now() - lastReport > 15000) {
       lastReport = Date.now();
@@ -520,6 +526,7 @@ async function testTwitch({ context, sw }) {
       const breakStalls = stalls(inWindow);
       const longest = breakStalls.reduce((m, s) => Math.max(m, s.seconds), 0);
       const longestFrozen = stalls(inWindow, 'frames').reduce((m, s) => Math.max(m, s.seconds), 0);
+      const longestStill = stalls(inWindow, 't', true).reduce((m, s) => Math.max(m, s.seconds), 0);
       const uiIn = inWindow.filter((s) => s.adUi && s.adUi.length).length;
       const atEnd = end ? run.samples.find((s) => s.at >= end.endedAt) : null;
       const later = end ? run.samples.find((s) => s.at >= end.endedAt + 10000) : null;
@@ -533,9 +540,11 @@ async function testTwitch({ context, sw }) {
       say(`    backups used: ${end.backups.map((x) => x.type + '@' + x.quality + (x.shift != null ? ' (seq ' + (x.shift >= 0 ? '+' : '') + x.shift + ')' : '')).join(' > ') || 'NONE'}`);
       say(`    playlists with ad segments fetched by the player from Twitch: ${adOnNetwork.length} ad URI(s) on the network ${adOnNetwork.length ? '!!' : '(none)'}`);
       say(`    video during the break and ${AFTER_BREAK_S} s after: longest clock stall ${longest} s${longest >= STALL_LIMIT_S ? ' !!' : ''}, longest frozen picture ${longestFrozen} s${longestFrozen >= STALL_LIMIT_S ? ' !!' : ''}; ad UI in ${uiIn} of ${inWindow.length} samples${uiIn ? ' !!' : ''}`);
+      say(`    not advancing at all, the player's own buffering pause included: ${longestStill} s at most${longestStill >= STALL_LIMIT_S ? ' !!' : ''}${end.swapped === 0 && end.blanked ? ' (no backup was free of ads: the pod on blank segments)' : ''}`);
       say(`    after the break: currentTime moved ${movedAfter == null ? '(no sample)' : movedAfter + ' s in 10 s'}${movedAfter != null && movedAfter < 5 ? ' !!' : ''}`);
       const ok = adOnNetwork.length === 0 && longest < STALL_LIMIT_S && longestFrozen < STALL_LIMIT_S && uiIn === 0 && movedAfter != null && movedAfter >= 5 && end.swapped + end.merged > 0;
-      say(`    => ${ok ? 'BLOCKED: the player got clean playlists, kept playing and showed no ad UI' : 'NOT CLEAN: see the !! lines above'}`);
+      const froze = ok && longestStill >= STALL_LIMIT_S;
+      say(`    => ${froze ? `AD NOT SHOWN, BUT THE PICTURE FROZE ${longestStill} s: nothing to play during the pod, and the stream went on after it` : ok ? 'BLOCKED: the player got clean playlists, kept playing and showed no ad UI' : 'NOT CLEAN: see the !! lines above'}`);
       verified = verified || ok;
     }
     if (!f.breaks.length) say(`  no stitched break on this channel: the swap was not exercised here`);
