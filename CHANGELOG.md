@@ -3,6 +3,14 @@
 What changed in each release of getFran AdBlock, newest first. The popup shows the same list under
 **What's new**, and the Monday release of fresh filter lists adds its own line here.
 
+## 1.0.13 — 2026-12-08
+
+- Twitch: breaks are covered again. Since early December the picture froze until the ads ended; signed in to
+  Twitch, a break now plays the live stream itself, in real time.
+- Twitch: at 1440p the player plays the break at 1080p60 and goes back to 1440p when it ends.
+- Twitch: not signed in, the ad is not shown but the picture stands still during the break. The stream no
+  longer stalls or restarts when the break ends.
+
 ## 1.0.12 — 2026-11-30
 
 - Filter lists of 2026-11-30 (AdGuard DNR rulesets 5.0.20261130004406, AdGuard Scriptlets 2.6.0, and the YouTube rules of AdGuard Base and uBlock Origin as of that day).

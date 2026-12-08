@@ -37,8 +37,8 @@ CSS and `youtube.js`.
 
 `src/twitch/worker.js` and `src/twitch/page.js` port the Twitch logic of Purple Ads Blocker by Arthur Bolsoni
 (`serviceWorker/src/` as of 2026-10-10): the Worker hook, the stitched-ad detection, the stream swap to backup
-playlists, the sequence alignment, the blank-segment handling and the page hooks. They are modified files; the
-header of each describes what was taken and what differs.
+playlists, the sequence alignment, the blank-segment handling and the page hooks. They are modified files: the
+code was ported to plain JavaScript and changed by this project, and is not Purple Ads Blocker as distributed.
 
 - Copyright Arthur Bolsoni. Licensed under the Apache License, Version 2.0.
 - https://github.com/arthurbolsoni/Purple-adblock

@@ -56,16 +56,19 @@ switched off and switches them back on.
 - **YouTube:** AdGuard Base's YouTube rules compiled with `@adguard/scriptlets` (the player response loses
   its ad placements before the player sees it), the rules uBlock Origin keeps in `quick-fixes.txt`, and four
   local rules that remove the payload of the "Ad blockers are not allowed on YouTube" dialog.
-- **Twitch:** inside the player's worker, every playlist that carries stitched ad segments is swapped for the
-  same-quality playlist of a backup stream (a token of another player type) while the break lasts; the
-  client-side ad request is answered empty. Ported from Purple Ads Blocker. A guard restarts the player if
-  the picture freezes after a break.
+- **Twitch:** inside the player's worker, every playlist that carries stitched ad segments is swapped for a
+  clean playlist of the same live stream while the break lasts, and the client-side ad request is answered
+  empty. The swap is ported from Purple Ads Blocker. When there is nothing clean to swap in, the picture
+  stands still until there is: nothing else is put in its place. A guard restarts the player if the picture
+  freezes after a break.
 
 ## Privacy
 
 Everything runs inside your browser. The extension makes no request of its own except the daily version
-check against GitHub, which carries no data about you. There is no account, no telemetry, no remote
-configuration. A release build has no console output and leaves nothing on the page.
+check against GitHub, which carries no data about you, and, on a Twitch channel you are watching, requests
+to Twitch itself for that same stream. It does not read or reuse anything of your Twitch session. There is
+no account, no telemetry, no remote configuration. A release build has no console output and leaves nothing
+on the page.
 
 Permissions: `declarativeNetRequest` (the blocking), `scripting` and `storage` (the per-site switch),
 `alarms` (the daily check), and access to all sites, which an ad blocker needs.
@@ -77,7 +80,13 @@ Permissions: `declarativeNetRequest` (the blocking), `scripting` and `storage` (
 - A YouTube account that Google has flagged may still see enforcement dialogs; the rules remove the payload
   the dialog is built from, but YouTube changes this often. New releases bring the latest rules.
 - Twitch's stitched breaks only happen when Twitch inserts them; the swap has been verified on real breaks,
-  but Twitch changes its player too.
+  but Twitch changes its player and its ads often.
+- Twitch, **signed in**: a break plays the live stream itself, in real time, up to 1080p. At 1440p the player
+  plays the break at 1080p60 and goes back to 1440p when it ends: its quality menu shows it, your stored
+  setting does not change. **Not signed in**: the ad is not shown, but the picture stands still until the
+  break ends.
+- If the picture starts standing still during breaks while you are signed in, Twitch has changed something:
+  open an issue.
 
 ## Development
 
@@ -88,9 +97,6 @@ npm install
 npm run build              # development build -> dist/ (records, diagnostics, console; permissions downloads + feedback)
 npm run build:release      # the build that is released: none of that
 npm run vendor             # refresh vendor/: uAssets quick-fixes and the live AdGuard Base YouTube rules
-npm test                   # the pure Twitch playlist pieces, no browser
-npm run smoke              # loads dist/ in Playwright's Chromium and checks manifest, content scripts, alarm, pages
-npm run verify -- generic|youtube|twitch|all   # real pages in Playwright's Chromium (development build)
 ```
 
 Updating the lists by hand: `npm install @adguard/dnr-rulesets@latest @adguard/scriptlets@latest && npm run vendor
@@ -111,9 +117,9 @@ Every version has an entry in `CHANGELOG.md` (`## <version> — <date>` followed
 What's new tab and the release notes are built from it, and `npm run build:release` refuses a version without
 one. The Monday release adds its own "Filter lists of <date>" line (`node scripts/changelog.mjs add ...`).
 
-The development build keeps the evidence tooling: a record of each Twitch break and of YouTube's enforcement
-dialog is written to `Downloads/AdBlock/`, `window.__adblockTwitch` and `window.__adblockYoutube` expose the
-state, and `test/verify.mjs` reads the matched rules. None of that is in a release.
+The development build keeps diagnostics: a record of each Twitch break and of YouTube's enforcement dialog is
+written to `Downloads/AdBlock/`, and `window.__adblockTwitch` and `window.__adblockYoutube` expose the state.
+None of that is in a release.
 
 ## License and credits
 

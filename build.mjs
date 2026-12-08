@@ -24,7 +24,9 @@ import { bucketKey, bucketOf } from './src/lib/hash.js';
 import { entryFor as changelogEntry, readChangelog } from './scripts/changelog.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
-const DIST = path.join(ROOT, 'dist');
+// ADBLOCK_OUT=<folder> builds somewhere else than dist/, which is the extension loaded in the everyday Chrome: a branch
+// under test is built aside and loaded with ADBLOCK_DIST=<folder> (verify, smoke, probe), and dist/ keeps main's build
+const DIST = process.env.ADBLOCK_OUT ? path.resolve(process.env.ADBLOCK_OUT) : path.join(ROOT, 'dist');
 const GEN = path.join(ROOT, '.cache', 'gen');
 const PKG_DIR = path.join(ROOT, 'node_modules', '@adguard', 'dnr-rulesets', 'dist', 'filters', 'chromium-mv3', 'declarative');
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -117,10 +119,37 @@ function buildRulesets() {
     regex += rs.regexCount;
     log(`ruleset_${id} ${names[id] || ''}: ${rs.rules.length} rules, ${rs.regexCount} regex`);
   }
+  // the rule for the requests the Twitch part marks as its own
+  const own = [
+    {
+      id: 1,
+      priority: 5000000,
+      action: {
+        type: 'modifyHeaders',
+        requestHeaders: [
+          ...Object.entries(OWN_REQUEST.set).map(([header, value]) => ({ header, operation: 'set', value })),
+          ...OWN_REQUEST.remove.map((header) => ({ header, operation: 'remove' })),
+        ],
+        responseHeaders: [{ header: 'Access-Control-Allow-Origin', operation: 'set', value: '*' }],
+      },
+      condition: { regexFilter: OWN_REQUEST.filter, requestMethods: ['get', 'post'], resourceTypes: ['xmlhttprequest'] },
+    },
+  ];
+  fs.writeFileSync(path.join(DIST, 'rulesets', 'own.json'), JSON.stringify(own));
+  resources.push({ id: 'own', enabled: true, path: 'rulesets/own.json' });
+  regex += 1;
   log(`DNR total: ${total} rules, ${regex} regex (Chrome: 30000 guaranteed + 300000 shared, 1000 regex)`);
   if (regex > 1000) throw new Error('more than 1000 regex rules: Chrome would refuse to enable the rulesets');
   return resources;
 }
+
+// the query parameter of src/twitch/worker.js (OWN_QUERY), and what a request that carries it goes out with: the
+// headers of the plain client the measurement was made with (Node's fetch), none of the browser's
+const OWN_REQUEST = {
+  filter: '^https://[^/]+\\.(twitch\\.tv|ttvnw\\.net)/[^#]*[?&]pf=0(&|#|$)',
+  set: { 'User-Agent': 'node', 'Accept-Language': '*' },
+  remove: ['Origin', 'Referer', 'sec-ch-ua', 'sec-ch-ua-mobile', 'sec-ch-ua-platform', 'Sec-Fetch-Site', 'Sec-Fetch-Dest'], // (Priority is not taken off: Chrome sends it anyway)
+};
 
 // ---------------------------------------------------------------------------------------------------------
 // Cosmetic rules -> CSS. Element hiding (domains##selector), exceptions (domains#@#selector) and CSS injection
