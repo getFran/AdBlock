@@ -73,8 +73,7 @@ IN THE SOFTWARE.
 
 ## Build tools (not distributed)
 
-esbuild (MIT) bundles the sources; Playwright (Apache-2.0) drives the verification. Neither is part of the
-extension.
+esbuild (MIT) bundles the sources. It is not part of the extension.
 
 ---
 

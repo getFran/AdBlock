@@ -15,8 +15,7 @@
   "devDependencies": {
     "@adguard/dnr-rulesets": "^5.0.20261130004406",
     "@adguard/scriptlets": "^2.6.0",
-    "esbuild": "0.28.2",
-    "playwright": "1.64.1"
+    "esbuild": "0.28.2"
   },
   "license": "GPL-3.0-only",
   "repository": {

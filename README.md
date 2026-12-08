@@ -52,7 +52,7 @@ switched off and switches them back on.
 
 - **Every site:** 8 AdGuard rulesets as static declarativeNetRequest rules (Base with EasyList, Tracking
   Protection, Spanish/Portuguese, URL Tracking, Cookie Notices, Popups, Other Annoyances, Widgets; about
-  205,000 rules) plus their element-hiding rules as CSS, injected at `document_start`.
+  220,000 rules) plus their element-hiding rules as CSS, injected at `document_start`.
 - **YouTube:** AdGuard Base's YouTube rules compiled with `@adguard/scriptlets` (the player response loses
   its ad placements before the player sees it), the rules uBlock Origin keeps in `quick-fixes.txt`, and four
   local rules that remove the payload of the "Ad blockers are not allowed on YouTube" dialog.
@@ -125,5 +125,5 @@ None of that is in a release.
 
 GPL-3.0 (`LICENSE`): the extension bundles AdGuard's filter lists and scriptlets and uBlock Origin's uAssets,
 all GPL-3.0. The Twitch logic is ported from [Purple Ads Blocker](https://github.com/arthurbolsoni/Purple-adblock)
-(Apache-2.0) and the blank segment and player reload come from [TwitchAdSolutions](https://github.com/pixeltris/TwitchAdSolutions)
+(Apache-2.0), modified, and the blank segment and player reload come from [TwitchAdSolutions](https://github.com/pixeltris/TwitchAdSolutions)
 (MIT). `THIRD_PARTY_NOTICES.md` has the details and the license texts.
