@@ -40,7 +40,7 @@ const AD_UI_SELECTORS = ['[data-a-target="video-ad-label"]', '[data-a-target="vi
     log: [],
   };
   if (!__RELEASE__) window.__adblockTwitch = state;
-  if (!__RELEASE__) Object.defineProperty(state, 'moveQuality', { value: (name) => { for (const w of workers) if (w.__adblock && Array.isArray(w.__adblock.qualities)) moveQuality(w, { name }); }, enumerable: false });
+  if (!__RELEASE__) Object.defineProperty(state, 'moveQuality', { value: (name) => { for (const w of workers) if (playerOf(w.__adblock) && Array.isArray(playerOf(w.__adblock).qualities)) moveQuality(w, { name }); }, enumerable: false });
   if (!__RELEASE__) Object.defineProperty(state, 'restoreQuality', { value: () => { for (const w of workers) restoreQuality(w); }, enumerable: false });
   if (!__RELEASE__) Object.defineProperty(state, 'fakeBreak', { value: (seconds, options) => broadcast({ funcName: 'adblockFakeBreak', value: { seconds, move: !!(options && options.move) } }), enumerable: false });
   const originalFetch = window.fetch;
@@ -408,12 +408,39 @@ const AD_UI_SELECTORS = ['[data-a-target="video-ad-label"]', '[data-a-target="vi
     return name;
   }
 
+  const newPlayer = () => ({ auto: true, chosen: null, qualities: null, quality: null });
+  const playerOf = (a) => (a && a.players.get(a.playerId)) || null;
+  function followPlayer(a, id) {
+    if (!a.players.has(id)) a.players.set(id, newPlayer());
+    if (a.playerId === id) return;
+    a.playerId = id;
+    a.moved = null;
+    a.pendingMove = null;
+  }
+  function isMiniLoad(url) {
+    try {
+      const token = new URL(String(url)).searchParams.get('token');
+      if (token) return JSON.parse(token).player_type === 'picture-by-picture';
+    } catch {
+    }
+    return String(url).includes('picture-by-picture');
+  }
+
   let lastPlayerState = null;
   function notePlayerMessage(data, worker) {
     try {
       const key = data.arg && data.arg.key;
       const a = worker && worker.__adblock;
-      if (a && (key === 'qualities' || key === 'quality') && (data.id == null || data.id === a.playerId)) a[key] = data.arg.value;
+      if (a && (key === 'qualities' || key === 'quality')) {
+        const id = data.id == null ? a.playerId : data.id;
+        const p = a.players.get(id);
+        if (p) p[key] = data.arg.value;
+        if (p && key === 'qualities' && id === a.playerId && a.pendingMove && Array.isArray(p.qualities) && p.qualities.length) {
+          const to = a.pendingMove;
+          a.pendingMove = null;
+          moveQuality(worker, to);
+        }
+      }
       if (key === 'state' && data.arg.value !== lastPlayerState) {
         lastPlayerState = data.arg.value;
         emit('playerState', { value: String(data.arg.value).slice(0, 40) });
@@ -514,23 +541,28 @@ const AD_UI_SELECTORS = ['[data-a-target="video-ad-label"]', '[data-a-target="vi
   function moveQuality(worker, to) {
     const a = worker.__adblock;
     if (!a || !a.started) return;
-    const list = Array.isArray(a.qualities) ? a.qualities : [];
+    const p = playerOf(a);
+    const list = p && Array.isArray(p.qualities) ? p.qualities : [];
     const family = (codecs) => String(codecs || '').slice(0, 3).toLowerCase();
     const codecOk = (q) => !to.codecs || !q.codecs || family(q.codecs).replace('hvc', 'hev') === family(to.codecs).replace('hvc', 'hev');
     const wanted = list.find((q) => q && plainName(q.name) === plainName(to.name) && codecOk(q)) || list.find((q) => q && to.resolution && q.width + 'x' + q.height === to.resolution && codecOk(q));
     if (!wanted) {
-      log('the player was to move to ' + to.name + ' for the break: it has no such quality (' + list.map((q) => q && q.name).join(', ') + ')');
-      emit('qualityMoveFailed', { to: to.name, has: list.map((q) => q && q.name) });
+      const players = [...a.players].map(([id, x]) => id + ':' + (Array.isArray(x.qualities) ? x.qualities.length : 'none'));
+      a.pendingMove = to;
+      log('the player was to move to ' + to.name + ' for the break: it has no such quality (' + list.map((q) => q && q.name).join(', ') + '); player ' + a.playerId + ' of ' + players.join(' '));
+      emit('qualityMoveFailed', { to: to.name, has: list.map((q) => q && q.name), player: a.playerId, players });
       return;
     }
-    const from = a.auto ? null : a.chosen || a.quality || null;
-    if (!a.moved) a.moved = { auto: a.auto, from };
+    a.pendingMove = null;
+    const from = p.auto ? null : p.chosen || p.quality || null;
+    if (!a.moved) a.moved = { auto: p.auto, from };
     log('player moved to ' + wanted.name + ' for the break (from ' + (a.moved.auto ? 'auto' : (a.moved.from && a.moved.from.name) || '?') + ')');
     emit('qualityMoved', { to: wanted.name, from: a.moved.auto ? 'auto' : (a.moved.from && a.moved.from.name) || null });
     worker.rpc('setQuality', [wanted, true]);
   }
   function restoreQuality(worker) {
     const a = worker.__adblock;
+    if (a) a.pendingMove = null;
     const moved = a && a.moved;
     if (!moved || !a.started) return;
     a.moved = null;
@@ -551,7 +583,7 @@ const AD_UI_SELECTORS = ['[data-a-target="video-ad-label"]', '[data-a-target="vi
       }
       const blob = new Blob([WORKER_CODE, '\n', script], { type: 'text/javascript' });
       super(URL.createObjectURL(blob), options);
-      this.__adblock = { started: false, queue: [], playerId: 1, playerCreated: false, auto: true, chosen: null, moved: null, qualities: null, quality: null };
+      this.__adblock = { started: false, queue: [], playerId: null, players: new Map(), moved: null, pendingMove: null };
       state.workers++;
       state.hookedWorkers++;
       workers.add(this);
@@ -562,25 +594,37 @@ const AD_UI_SELECTORS = ['[data-a-target="video-ad-label"]', '[data-a-target="vi
     postMessage(message, ...rest) {
       const a = this.__adblock;
       try {
-        if (a && message && message.funcName === 'create' && message.id != null && !a.playerCreated) {
-          a.playerId = message.id;
-          a.playerCreated = true;
-          a.auto = true;
-          a.chosen = null;
-          a.moved = null;
+        const f = a && message ? message.funcName : null;
+        const id = message ? message.id : null;
+        if (f === 'create' && id != null) {
+          a.players.set(id, newPlayer());
+          if (!playerOf(a)) followPlayer(a, id);
         }
-        if (a && message && message.id === a.playerId && message.funcName === 'load' && a.moved) {
-          const moved = a.moved;
+        if (f === 'load' && id != null && !isMiniLoad((message.args || [])[0])) {
+          const moved = id === a.playerId ? a.moved : null;
+          followPlayer(a, id);
           a.moved = null;
-          if (moved.auto) setTimeout(() => this.rpc('setAutoQualityMode', [true]), 0);
+          a.pendingMove = null;
+          if (moved && moved.auto) setTimeout(() => this.rpc('setAutoQualityMode', [true]), 0);
         }
-        if (a && message && message.id === a.playerId && (message.funcName === 'setQuality' || message.funcName === 'setAutoQualityMode')) {
+        if ((f === 'setQuality' || f === 'setAutoQualityMode') && a.players.has(id)) {
+          const p = a.players.get(id);
           const args = message.args || [];
-          a.auto = message.funcName === 'setAutoQualityMode' ? !!args[0] : false;
-          a.chosen = message.funcName === 'setQuality' ? args[0] || null : a.auto ? null : a.chosen;
-          a.moved = null;
+          p.auto = f === 'setAutoQualityMode' ? !!args[0] : false;
+          p.chosen = f === 'setQuality' ? args[0] || null : p.auto ? null : p.chosen;
+          if (id === a.playerId) {
+            a.moved = null;
+            a.pendingMove = null;
+          }
         }
-        if (a && message && message.funcName === 'delete' && message.id === a.playerId) a.playerCreated = false;
+        if (f === 'delete' && id != null) {
+          a.players.delete(id);
+          if (id === a.playerId) {
+            a.moved = null;
+            a.pendingMove = null;
+            a.playerId = a.players.size ? [...a.players.keys()].pop() : null;
+          }
+        }
       } catch {
       }
       super.postMessage(message, ...rest);
@@ -600,7 +644,7 @@ const AD_UI_SELECTORS = ['[data-a-target="video-ad-label"]', '[data-a-target="vi
 
     rpc(funcName, args) {
       const a = this.__adblock;
-      if (!a || !a.started) return;
+      if (!a || !a.started || a.playerId == null) return;
       super.postMessage({ funcName, args, id: a.playerId });
     }
 
