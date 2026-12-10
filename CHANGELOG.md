@@ -3,6 +3,12 @@
 What changed in each release of getFran AdBlock, newest first. The popup shows the same list under
 **What's new**, and the Monday release of fresh filter lists adds its own line here.
 
+## 1.0.14 — 2026-12-10
+
+- Twitch: on a stream above 1080p, a break could freeze the picture and then stop the player with
+  "Error #3000", most often after going from one channel to another without reloading the page. The break
+  now plays, as on any other stream.
+
 ## 1.0.13 — 2026-12-08
 
 - Twitch: breaks are covered again. Since early December the picture froze until the ads ended; signed in to
