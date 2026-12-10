@@ -17,6 +17,8 @@ const DUMP_TIMEOUT_MS = 1500;
 const BREAK_SAMPLES_BEFORE_MS = 5000;
 const BREAK_SAMPLES_AFTER_MS = 30000;
 const RECORD_MAX_BYTES = 8000000;
+const ERROR_UI_SELECTOR = '[data-a-target="player-overlay-content-gate"]';
+const ERROR_UI_RUN = 2;
 const AD_UI_SELECTORS = ['[data-a-target="video-ad-label"]', '[data-a-target="video-ad-countdown"]', '.video-ad-label', '[data-test-selector="ad-banner-default-text"]', '[data-a-target="player-ad-notice"]', '[data-a-target="ad-banner-default-text"]', '.stream-display-ad'];
 
 (function () {
@@ -237,11 +239,14 @@ const AD_UI_SELECTORS = ['[data-a-target="video-ad-label"]', '[data-a-target="vi
   }
 
   let adUiRun = 0;
+  let errorRun = 0;
   function sample() {
     try {
       const v = mainVideo();
       const q = v && v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null;
       const adUi = AD_UI_SELECTORS.filter((s) => document.querySelector(s));
+      const gate = document.querySelector(ERROR_UI_SELECTOR);
+      const errUi = gate && /#\d{3,5}\b/.test(gate.textContent || '') ? gate.textContent.replace(/\s+/g, ' ').trim().slice(0, 160) : '';
       state.samples.push({
         at: Date.now(),
         t: v ? Math.round(v.currentTime * 10) / 10 : null,
@@ -254,11 +259,23 @@ const AD_UI_SELECTORS = ['[data-a-target="video-ad-label"]', '[data-a-target="vi
         ranges: v ? v.buffered.length : null,
         rate: v ? v.playbackRate : null,
         err: v && v.error ? v.error.code : 0,
+        errUi,
         videos: document.querySelectorAll('video').length,
         vis: document.visibilityState === 'visible',
         adUi,
       });
       if (state.samples.length > SAMPLE_KEEP) state.samples.splice(0, state.samples.length - SAMPLE_KEEP);
+      if (errUi || (v && v.error)) {
+        errorRun++;
+        if (errorRun === ERROR_UI_RUN) {
+          const media = v && v.error ? v.error.code + ' ' + String(v.error.message || '').slice(0, 160) : '';
+          log('player error on screen: ' + (errUi || media));
+          emit('playerErrorShown', { ui: errUi, media });
+          save('player-error');
+        }
+      } else {
+        errorRun = 0;
+      }
       if (adUi.length) {
         adUiRun++;
         if (adUiRun === AD_UI_RUN) {
@@ -301,7 +318,7 @@ const AD_UI_SELECTORS = ['[data-a-target="video-ad-label"]', '[data-a-target="vi
         continue;
       }
       if (s.adUi.length) adUi++;
-      if (s.err) err++;
+      if (s.err || s.errUi) err++;
       const playing = last && !s.paused && !last.paused;
       const still = playing && (s.t === last.t || (s.frames != null && s.frames === last.frames));
       run.dark = s.w === 0 ? run.dark + 1 : 0;

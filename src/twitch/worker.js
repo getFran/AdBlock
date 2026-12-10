@@ -148,6 +148,8 @@
           delivered: state.delivered,
           pageShift: state.pageShift,
           liveAhead: state.liveAhead,
+          break: state.break,
+          move: state.move ? { ...state.move, held: state.move.held != null } : null,
           recent: state.recent,
         },
       });
@@ -736,12 +738,18 @@
     return variant ? { quality: variant.name, resolution: variant.resolution, codecs: variant.codecs } : { quality: state.quality || '' };
   }
 
+  function otherCodec(variant, target) {
+    const family = codecFamily(target && target.codecs);
+    const other = codecFamily(variant && variant.codecs);
+    return family !== '' && other !== '' && family !== other;
+  }
+
+  const blankFits = (target) => ['', 'avc'].includes(codecFamily(target && target.codecs));
+
   function sameRendition(variant, target) {
     const wanted = qualityName(target.quality);
     if (!variant || (!wanted && !target.resolution)) return true;
-    const family = codecFamily(target.codecs);
-    const other = codecFamily(variant.codecs);
-    if (family && other && family !== other) return false;
+    if (otherCodec(variant, target)) return false;
     return (wanted !== '' && qualityName(variant.name) === wanted) || (!!target.resolution && variant.resolution === target.resolution);
   }
 
@@ -834,9 +842,9 @@
     return { type, label, data: text, dump: [text], contaminated: false, verdict: 'clean', variant };
   }
 
-  function noteBackup(backup, dump) {
+  function noteBackup(backup, dump, target) {
     if (!backup.data) createStreamAccess(backup.type);
-    for (const text of backup.dump) dump.push(text);
+    if (!otherCodec(backup.variant, target)) for (const text of backup.dump) dump.push(text);
     if (backup.verdict === 'ads') state.contaminatedUntil.set(backup.type, Date.now() + CONTAMINATED_MS);
     const b = state.break;
     if (b) {
@@ -918,7 +926,7 @@
       emit('backupUsed', { playerType: backup.type, quality, player, shift: aligned.shift });
     }
     state.source = source;
-    state.lastBackup = { text: aligned.text, at: Date.now(), quality, source };
+    state.lastBackup = { text: aligned.text, at: Date.now(), quality, codecs: (backup.variant && backup.variant.codecs) || '', source };
     noteOwnMedia(aligned.text, backup.variant && backup.variant.url);
     return aligned.text;
   }
@@ -938,7 +946,11 @@
     }
   }
 
-  function listBlank(uris, counted) {
+  function listBlank(uris, counted, target) {
+    if (!blankFits(target)) {
+      emit('blankUnfit', { count: counted, codec: codecFamily(target.codecs) });
+      return false;
+    }
     const now = Date.now();
     const added = uris.slice(0, counted).filter((uri) => !isBlankSegment(uri)).length;
     for (const [uri, at] of state.blankUris) if (now - at > BLANK_TTL_MS) state.blankUris.delete(uri);
@@ -948,6 +960,7 @@
       emit('blankInserted', { count: added });
       post({ adblock: 'blank', uris: uris.slice(0, counted) });
     }
+    return true;
   }
 
   function isBlankSegment(url) {
@@ -1079,7 +1092,7 @@
 
   function holdLast(target, now, why) {
     const held = state.lastBackup;
-    if (!held || now - held.at > HOLD_MS || qualityName(held.quality) !== qualityName(target.quality)) return null;
+    if (!held || now - held.at > HOLD_MS || qualityName(held.quality) !== qualityName(target.quality) || otherCodec(held, target)) return null;
     log(why + ': the last ' + (target.quality || '?') + ' playlist (' + Math.round((now - held.at) / 100) / 10 + ' s old) given again');
     emit('backupHeld', { ageMs: now - held.at, why });
     const b = state.break;
@@ -1136,8 +1149,8 @@
       state.pageSequence = sequenceReference(text) || state.pageSequence;
       const announced = blankAds(text, [], url);
       if (!announced.uris.length) return text;
-      listBlank(announced.uris, announced.uris.length);
-      log('break announced past the last segment: ' + announced.uris.length + ' prefetch URI(s) removed and answered blank');
+      const blank = listBlank(announced.uris, announced.uris.length, variantTarget(url));
+      log('break announced past the last segment: ' + announced.uris.length + ' prefetch URI(s) removed' + (blank ? ' and answered blank' : ''));
       return stripAdDateranges(announced.text);
     }
     if (summary.cls !== 'SSAI') {
@@ -1181,10 +1194,10 @@
     let recoded = null;
     for (const round of rounds) {
       const backups = await Promise.all(round.map((type) => fetchBackup(type, target)));
-      for (const backup of backups) noteBackup(backup, dump);
+      for (const backup of backups) noteBackup(backup, dump, target);
       log('backups: ' + backups.map((x) => x.label + '=' + x.verdict + (x.variant ? '@' + x.variant.name : '') + (x.detail ? '(' + x.detail + ')' : '')).join('  '));
       for (const backup of backups) {
-        if (backup.verdict === 'announced' && !announced && backup.variant && qualityName(backup.variant.name) === qualityName(target.quality)) announced = backup;
+        if (backup.verdict === 'announced' && !announced && backup.variant && qualityName(backup.variant.name) === qualityName(target.quality) && !otherCodec(backup.variant, target)) announced = backup;
         if (!backup.data) continue;
         if (!sameRendition(backup.variant, target)) {
           if (!sameCodec(backup.variant, target)) {
@@ -1221,7 +1234,7 @@
     }
     if (announced) {
       const cleaned = blankAds(announced.dump[0], [], announced.variant.url);
-      if (cleaned.uris.length) listBlank(cleaned.uris, cleaned.uris.length);
+      if (cleaned.uris.length) listBlank(cleaned.uris, cleaned.uris.length, target);
       const source = withoutQuery(announced.variant.url);
       const aligned = alignSequence(stripAdDateranges(cleaned.text), announced.variant, text);
       if (!listsNothingNew(aligned.text, source)) {
@@ -1253,15 +1266,16 @@
       log('player <- page playlist with ' + merged.replaced + ' ad segment(s) replaced from the backups');
       return stripAdDateranges(merged.text);
     }
-    if (!state.delivered) {
+    const target = variantTarget(url);
+    if (!state.delivered || !blankFits(target)) {
       if (b) b.passed = (b.passed || 0) + 1;
-      log('player <- page playlist as it came, ' + merged.remaining.length + ' ad segment(s) included: nothing delivered since the master, and a player that has not started cannot play blank segments');
-      emit('adPassedThrough', { count: merged.remaining.length });
+      log('player <- page playlist as it came, ' + merged.remaining.length + ' ad segment(s) included: ' + (state.delivered ? 'the blank segment is not in the codec of ' + (target.quality || '?') : 'nothing delivered since the master, and a player that has not started cannot play blank segments'));
+      emit('adPassedThrough', { count: merged.remaining.length, ...(state.delivered ? { codec: codecFamily(target.codecs) } : {}) });
       return text;
     }
     if (b) b.merged++;
     const blanked = blankAds(merged.text, merged.remaining, url);
-    listBlank(blanked.uris, blanked.segments);
+    listBlank(blanked.uris, blanked.segments, target);
     if (b) b.blanked++;
     log('player <- page playlist with ' + merged.replaced + ' ad segment(s) replaced and ' + blanked.segments + ' left (answered blank), ' + (blanked.uris.length - blanked.segments) + ' ahead URI(s) removed');
     return stripAdDateranges(blanked.text);
