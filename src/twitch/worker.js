@@ -777,16 +777,43 @@
     return null;
   }
 
-  function movePlayer(own, target, url, now) {
+  function podAnnounced(text) {
+    const lines = text.split('\n').map((line) => line.trim());
+    let last = -1;
+    lines.forEach((line, index) => {
+      if (line && !line.startsWith('#')) last = index;
+    });
+    return lines.some((line, index) => index > last && isStitchedMarker(line));
+  }
+
+  function moveFor(target) {
+    if (codecFamily(target.codecs) === '') return null;
+    let own = null;
+    for (const type of backupPlayerTypes()) {
+      const master = state.backups.get(type);
+      const variant = master ? pickVariant(master.variants, target) : null;
+      if (!variant) continue;
+      if (sameCodec(variant, target)) return null;
+      own = own || variantLike(variant);
+    }
+    return own;
+  }
+
+  function askMove(own, target, url, now, early) {
     const from = withoutQuery(url);
     let move = state.move;
     if (!move || move.from !== from) {
-      move = state.move = { from, quality: target.quality || '', to: own.name, at: now, backAt: 0, held: state.deliveredVariant === from ? state.lastDelivered : null, late: false };
-      log('no backup in the codec of ' + (target.quality || '?') + ': the player is asked to move to ' + own.name + ' for the break');
-      emit('qualityMove', { from: target.quality || null, to: own.name });
-      if (state.break) state.break.moved = { from: target.quality || null, to: own.name, at: now };
+      move = state.move = { from, quality: target.quality || '', to: own.name, at: now, backAt: 0, held: state.deliveredVariant === from ? state.lastDelivered : null, late: false, fresh: false };
+      log('no backup in the codec of ' + (target.quality || '?') + ': the player is asked to move to ' + own.name + ' for the break' + (early ? ', announced' : ''));
+      emit('qualityMove', { from: target.quality || null, to: own.name, early: !!early });
+      if (state.break && !early) state.break.moved = { from: target.quality || null, to: own.name, at: now };
       post({ adblock: 'quality-move', to: { name: own.name, resolution: own.resolution || null, codecs: own.codecs || null } });
     }
+    return move;
+  }
+
+  function movePlayer(own, target, url, now) {
+    const move = askMove(own, target, url, now, false);
     if (now - move.at > MOVE_WAIT_MS) {
       if (!move.late) {
         move.late = true;
@@ -1018,6 +1045,7 @@
       backups: [],
       verdicts: {},
     };
+    if (state.move) state.break.moved = { from: state.move.quality || null, to: state.move.to, at: state.move.at };
     log('AD BREAK' + (resumed ? ' (again)' : '') + ' in the player playlist: roll=' + (summary.rollType || '?') + ' pod=' + (summary.podLength || '?') + ' adSegments=' + summary.adSegments + '/' + summary.segments + ' seq=' + summary.mediaSequence + ' quality=' + (state.quality || '?'));
     post({ adblock: 'break', info: { ...state.break } });
   }
@@ -1054,6 +1082,10 @@
     if (state.source === MAIN_SOURCE && !state.pageLive) out = rebasePage(out);
     followSequence(out);
     state.deliveredVariant = withoutQuery(url);
+    if (state.move && state.move.fresh) {
+      state.move.fresh = false;
+      if (state.move.from === state.deliveredVariant) state.move.held = out;
+    }
     return out;
   }
 
@@ -1147,9 +1179,12 @@
     }
     if (summary.cls === 'MARKED_LIVE') {
       state.pageSequence = sequenceReference(text) || state.pageSequence;
+      const target = variantTarget(url);
+      const own = podAnnounced(text) ? moveFor(target) : null;
+      if (own) askMove(own, target, url, Date.now(), true).fresh = true;
       const announced = blankAds(text, [], url);
       if (!announced.uris.length) return text;
-      const blank = listBlank(announced.uris, announced.uris.length, variantTarget(url));
+      const blank = listBlank(announced.uris, announced.uris.length, target);
       log('break announced past the last segment: ' + announced.uris.length + ' prefetch URI(s) removed' + (blank ? ' and answered blank' : ''));
       return stripAdDateranges(announced.text);
     }

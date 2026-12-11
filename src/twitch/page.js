@@ -19,6 +19,7 @@ const BREAK_SAMPLES_AFTER_MS = 30000;
 const RECORD_MAX_BYTES = 8000000;
 const ERROR_UI_SELECTOR = '[data-a-target="player-overlay-content-gate"]';
 const ERROR_UI_RUN = 2;
+const STALLED_RUN = 20;
 const AD_UI_SELECTORS = ['[data-a-target="video-ad-label"]', '[data-a-target="video-ad-countdown"]', '.video-ad-label', '[data-test-selector="ad-banner-default-text"]', '[data-a-target="player-ad-notice"]', '[data-a-target="ad-banner-default-text"]', '.stream-display-ad'];
 
 (function () {
@@ -40,7 +41,7 @@ const AD_UI_SELECTORS = ['[data-a-target="video-ad-label"]', '[data-a-target="vi
     log: [],
   };
   if (!__RELEASE__) window.__adblockTwitch = state;
-  if (!__RELEASE__) Object.defineProperty(state, 'moveQuality', { value: (name) => { for (const w of workers) if (playerOf(w.__adblock) && Array.isArray(playerOf(w.__adblock).qualities)) moveQuality(w, { name }); }, enumerable: false });
+  if (!__RELEASE__) Object.defineProperty(state, 'moveQuality', { value: (name, options) => { for (const w of workers) if (playerOf(w.__adblock) && Array.isArray(playerOf(w.__adblock).qualities)) moveQuality(w, { name, ...(options || {}) }); }, enumerable: false });
   if (!__RELEASE__) Object.defineProperty(state, 'restoreQuality', { value: () => { for (const w of workers) restoreQuality(w); }, enumerable: false });
   if (!__RELEASE__) Object.defineProperty(state, 'fakeBreak', { value: (seconds, options) => broadcast({ funcName: 'adblockFakeBreak', value: { seconds, move: !!(options && options.move) } }), enumerable: false });
   const originalFetch = window.fetch;
@@ -198,7 +199,7 @@ const AD_UI_SELECTORS = ['[data-a-target="video-ad-label"]', '[data-a-target="vi
   let guard = null;
   function guardBreak(worker, info) {
     if (guard) clearInterval(guard.timer);
-    const g = { worker, breakAt: info && info.at, endedAt: null, last: null, lastMoved: Date.now(), lastPainted: Date.now(), restarted: false, reloaded: false, timer: null };
+    const g = { worker, breakAt: info && info.at, createdAt: Date.now(), inBreak: false, endedAt: null, last: null, lastMoved: Date.now(), lastPainted: Date.now(), restarted: false, reloaded: false, timer: null };
     guard = g;
     g.timer = setInterval(() => {
       const v = mainVideo();
@@ -211,8 +212,9 @@ const AD_UI_SELECTORS = ['[data-a-target="video-ad-label"]', '[data-a-target="vi
         if (g.last === null || frames === null || frames !== g.last.frames) g.lastPainted = now;
         g.last = { t, frames };
         const noData = v.readyState === 0 && t === 0 && !(frames > 0);
-        const watching = document.visibilityState === 'visible' && !v.ended && (!v.paused || noData);
-        const why = !watching ? null : now - g.lastMoved >= STALL_MS ? (noData ? 'no data' : 'clock') : now - g.lastPainted >= STALL_MS ? 'picture' : null;
+        const buffering = isBuffering(worker);
+        const watching = document.visibilityState === 'visible' && !v.ended && (!v.paused || noData || buffering);
+        const why = !watching ? null : now - g.lastMoved >= STALL_MS ? (noData ? 'no data' : buffering ? 'buffering' : 'clock') : now - g.lastPainted >= STALL_MS ? 'picture' : null;
         if (why && !g.restarted) {
           g.restarted = true;
           g.lastMoved = g.lastPainted = now;
@@ -231,7 +233,7 @@ const AD_UI_SELECTORS = ['[data-a-target="video-ad-label"]', '[data-a-target="vi
           emit('stallRestart', { kind: 'reload', why, ok, t, frames });
         }
       }
-      if (g.endedAt !== null && now - g.endedAt > WATCH_MS) {
+      if ((g.endedAt !== null && now - g.endedAt > WATCH_MS) || (g.endedAt === null && !g.inBreak && now - g.createdAt > 2 * WATCH_MS)) {
         clearInterval(g.timer);
         if (guard === g) guard = null;
       }
@@ -240,6 +242,8 @@ const AD_UI_SELECTORS = ['[data-a-target="video-ad-label"]', '[data-a-target="vi
 
   let adUiRun = 0;
   let errorRun = 0;
+  let stalledRun = 0;
+  let stalledAt = null;
   function sample() {
     try {
       const v = mainVideo();
@@ -265,6 +269,18 @@ const AD_UI_SELECTORS = ['[data-a-target="video-ad-label"]', '[data-a-target="vi
         adUi,
       });
       if (state.samples.length > SAMPLE_KEEP) state.samples.splice(0, state.samples.length - SAMPLE_KEEP);
+      const t = v ? v.currentTime : null;
+      if (v && t === stalledAt && document.visibilityState === 'visible' && isBuffering(stateWorker)) {
+        stalledRun++;
+        if (stalledRun === STALLED_RUN) {
+          log('the player has been buffering on the same frame for ' + STALLED_RUN + ' s (t=' + t.toFixed(1) + ', readyState=' + v.readyState + ')');
+          emit('playerStalled', { t, ready: v.readyState, seconds: STALLED_RUN });
+          save('stalled');
+        }
+      } else {
+        stalledRun = 0;
+      }
+      stalledAt = t;
       if (errUi || (v && v.error)) {
         errorRun++;
         if (errorRun === ERROR_UI_RUN) {
@@ -408,8 +424,13 @@ const AD_UI_SELECTORS = ['[data-a-target="video-ad-label"]', '[data-a-target="vi
     return name;
   }
 
-  const newPlayer = () => ({ auto: true, chosen: null, qualities: null, quality: null });
+  const newPlayer = () => ({ auto: true, chosen: null, qualities: null, quality: null, state: null });
   const playerOf = (a) => (a && a.players.get(a.playerId)) || null;
+  const isBuffering = (worker) => {
+    const p = playerOf(worker && worker.__adblock);
+    return !!p && p.state === 'Buffering';
+  };
+  const takesAdaptive = (p) => !p || p.state == null || p.state === 'Playing';
   function followPlayer(a, id) {
     if (!a.players.has(id)) a.players.set(id, newPlayer());
     if (a.playerId === id) return;
@@ -427,14 +448,16 @@ const AD_UI_SELECTORS = ['[data-a-target="video-ad-label"]', '[data-a-target="vi
   }
 
   let lastPlayerState = null;
+  let stateWorker = null;
   function notePlayerMessage(data, worker) {
     try {
       const key = data.arg && data.arg.key;
       const a = worker && worker.__adblock;
-      if (a && (key === 'qualities' || key === 'quality')) {
+      if (a && (key === 'qualities' || key === 'quality' || key === 'state')) {
         const id = data.id == null ? a.playerId : data.id;
         const p = a.players.get(id);
         if (p) p[key] = data.arg.value;
+        if (p && key === 'state' && id === a.playerId) stateWorker = worker;
         if (p && key === 'qualities' && id === a.playerId && a.pendingMove && Array.isArray(p.qualities) && p.qualities.length) {
           const to = a.pendingMove;
           a.pendingMove = null;
@@ -488,6 +511,7 @@ const AD_UI_SELECTORS = ['[data-a-target="video-ad-label"]', '[data-a-target="vi
       case 'break':
         if (!__RELEASE__) state.breaks.push(data.info);
         guardBreak(worker, data.info);
+        guard.inBreak = true;
         break;
       case 'break-end':
         if (!__RELEASE__) state.breakEnds.push(data.info);
@@ -529,10 +553,12 @@ const AD_UI_SELECTORS = ['[data-a-target="video-ad-label"]', '[data-a-target="vi
         worker.rpc(data.adblock);
         break;
       case 'quality-move':
+        if (!guard) guardBreak(worker, { at: Date.now() });
         moveQuality(worker, data.to || {});
         break;
       case 'quality-back':
         restoreQuality(worker);
+        if (guard && guard.endedAt === null && !guard.inBreak) guard.endedAt = Date.now();
         break;
     }
   }
@@ -556,9 +582,10 @@ const AD_UI_SELECTORS = ['[data-a-target="video-ad-label"]', '[data-a-target="vi
     a.pendingMove = null;
     const from = p.auto ? null : p.chosen || p.quality || null;
     if (!a.moved) a.moved = { auto: p.auto, from };
-    log('player moved to ' + wanted.name + ' for the break (from ' + (a.moved.auto ? 'auto' : (a.moved.from && a.moved.from.name) || '?') + ')');
-    emit('qualityMoved', { to: wanted.name, from: a.moved.auto ? 'auto' : (a.moved.from && a.moved.from.name) || null });
-    worker.rpc('setQuality', [wanted, true]);
+    const adaptive = to.adaptive != null ? !!to.adaptive : takesAdaptive(p);
+    log('player moved to ' + wanted.name + ' for the break (from ' + (a.moved.auto ? 'auto' : (a.moved.from && a.moved.from.name) || '?') + ')' + (adaptive ? '' : ', at once: it is ' + (p.state || '?')));
+    emit('qualityMoved', { to: wanted.name, from: a.moved.auto ? 'auto' : (a.moved.from && a.moved.from.name) || null, adaptive, state: p.state || null });
+    worker.rpc('setQuality', [wanted, adaptive]);
   }
   function restoreQuality(worker) {
     const a = worker.__adblock;
@@ -566,10 +593,12 @@ const AD_UI_SELECTORS = ['[data-a-target="video-ad-label"]', '[data-a-target="vi
     const moved = a && a.moved;
     if (!moved || !a.started) return;
     a.moved = null;
-    log('player sent back to ' + (moved.auto ? 'auto' : (moved.from && moved.from.name) || '?') + ' after the break');
-    emit('qualityRestored', { to: moved.auto ? 'auto' : (moved.from && moved.from.name) || null });
+    const p = playerOf(a);
+    const adaptive = takesAdaptive(p);
+    log('player sent back to ' + (moved.auto ? 'auto' : (moved.from && moved.from.name) || '?') + ' after the break' + (adaptive || moved.auto ? '' : ', at once: it is ' + ((p && p.state) || '?')));
+    emit('qualityRestored', { to: moved.auto ? 'auto' : (moved.from && moved.from.name) || null, adaptive, state: (p && p.state) || null });
     if (moved.auto) worker.rpc('setAutoQualityMode', [true]);
-    else if (moved.from) worker.rpc('setQuality', [moved.from, true]);
+    else if (moved.from) worker.rpc('setQuality', [moved.from, adaptive]);
   }
 
   class HookedWorker extends NativeWorker {
