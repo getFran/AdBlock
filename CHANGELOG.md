@@ -3,6 +3,13 @@
 What changed in each release of getFran AdBlock, newest first. The popup shows the same list under
 **What's new**, and the Monday release of fresh filter lists adds its own line here.
 
+## 1.0.15 — 2026-12-12
+
+- Twitch: on a stream above 1080p, a break could now and then leave the picture frozen for good, with no error
+  on screen, until the page was reloaded. The break now plays and the stream goes on after it; a player that
+  does stall in a break is started again within seconds.
+- Twitch: above 1080p the player goes to 1080p60 for the break a couple of seconds sooner than before.
+
 ## 1.0.14 — 2026-12-10
 
 - Twitch: on a stream above 1080p, a break could freeze the picture and then stop the player with
