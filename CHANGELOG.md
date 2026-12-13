@@ -3,6 +3,13 @@
 What changed in each release of getFran AdBlock, newest first. The popup shows the same list under
 **What's new**, and the Monday release of fresh filter lists adds its own line here.
 
+## 1.0.16 — 2026-12-13
+
+- Twitch: on a stream above 1080p, an ad break that came right as the stream opened could show the whole ad.
+  It now plays in 1080p60 for the break, like any other break above 1080p, and goes back up after it.
+- Twitch: above 1080p, pausing and resuming during a break, or the player recovering from a stall in one,
+  could bring the ad back for the rest of the break. The break now stays clean.
+
 ## 1.0.15 — 2026-12-12
 
 - Twitch: on a stream above 1080p, a break could now and then leave the picture frozen for good, with no error
