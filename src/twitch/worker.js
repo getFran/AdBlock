@@ -803,7 +803,7 @@
     const from = withoutQuery(url);
     let move = state.move;
     if (!move || move.from !== from) {
-      move = state.move = { from, quality: target.quality || '', to: own.name, at: now, backAt: 0, held: state.deliveredVariant === from ? state.lastDelivered : null, late: false, fresh: false };
+      move = state.move = { from, quality: target.quality || '', to: own.name, at: now, since: now, away: false, backAt: 0, held: state.deliveredVariant === from ? state.lastDelivered : null, late: false, fresh: false };
       log('no backup in the codec of ' + (target.quality || '?') + ': the player is asked to move to ' + own.name + ' for the break' + (early ? ', announced' : ''));
       emit('qualityMove', { from: target.quality || null, to: own.name, early: !!early });
       if (state.break && !early) state.break.moved = { from: target.quality || null, to: own.name, at: now };
@@ -814,10 +814,17 @@
 
   function movePlayer(own, target, url, now) {
     const move = askMove(own, target, url, now, false);
-    if (now - move.at > MOVE_WAIT_MS) {
+    if (move.away) {
+      move.away = false;
+      move.since = now;
+      move.late = false;
+      log('the player is on ' + (target.quality || '?') + ' again with the break still on');
+      emit('qualityMoveLeft', { on: target.quality || null, to: move.to });
+    }
+    if (now - move.since > MOVE_WAIT_MS) {
       if (!move.late) {
         move.late = true;
-        log('the player is still on ' + (target.quality || '?') + ' ' + Math.round((now - move.at) / 1000) + ' s after it was asked to move: the page playlist from here on');
+        log('the player has stayed on ' + (target.quality || '?') + ' for ' + Math.round((now - move.since) / 1000) + ' s with a move asked: the page playlist from here on');
         emit('qualityMoveLate', { from: target.quality || null, to: move.to });
       }
       return null;
@@ -1077,11 +1084,14 @@
 
   async function onFetch(text, url) {
     state.source = MAIN_SOURCE;
+    const variant = withoutQuery(url);
+    if (state.move && state.move.from !== variant && state.playerVariants.has(variant)) state.move.away = true;
     followLiveSequence(text);
     let out = await playlistFor(shiftSequence(text, state.pageShift), url);
     if (state.source === MAIN_SOURCE && !state.pageLive) out = rebasePage(out);
-    followSequence(out);
-    state.deliveredVariant = withoutQuery(url);
+    const leaving = !!state.move && !state.move.late && !state.move.fresh && state.move.from === variant;
+    if (!leaving) followSequence(out);
+    state.deliveredVariant = variant;
     if (state.move && state.move.fresh) {
       state.move.fresh = false;
       if (state.move.from === state.deliveredVariant) state.move.held = out;
