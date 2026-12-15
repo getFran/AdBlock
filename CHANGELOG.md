@@ -3,6 +3,10 @@
 What changed in each release of getFran AdBlock, newest first. The popup shows the same list under
 **What's new**, and the Monday release of fresh filter lists adds its own line here.
 
+## 1.0.17 — 2026-12-15
+
+- Filter lists of 2026-12-15 (AdGuard DNR rulesets 5.0.20261214004940, AdGuard Scriptlets 3.0.1, and the YouTube rules of AdGuard Base and uBlock Origin as of that day).
+
 ## 1.0.16 — 2026-12-13
 
 - Twitch: on a stream above 1080p, an ad break that came right as the stream opened could show the whole ad.

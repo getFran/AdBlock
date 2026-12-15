@@ -1,6 +1,6 @@
 {
   "name": "adblock",
-  "version": "1.0.16",
+  "version": "1.0.17",
   "private": true,
   "description": "Chrome MV3 ad blocker: AdGuard DNR rulesets + cosmetic CSS, YouTube scriptlets, Twitch stream swap",
   "type": "module",
@@ -13,8 +13,8 @@
     "vendor": "node build.mjs --vendor"
   },
   "devDependencies": {
-    "@adguard/dnr-rulesets": "^5.0.20261130004406",
-    "@adguard/scriptlets": "^2.6.0",
+    "@adguard/dnr-rulesets": "^5.0.20261214004940",
+    "@adguard/scriptlets": "^3.0.1",
     "esbuild": "0.28.2"
   },
   "license": "GPL-3.0-only",
