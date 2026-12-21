@@ -1,8 +1,10 @@
 # Builds the release zip and publishes a GitHub release.
 #   - push of a tag v*: the version of the tag, with the lists committed at that tag
 #   - Mondays (and workflow_dispatch): installs the latest @adguard/dnr-rulesets and @adguard/scriptlets, refreshes the
-#     vendored snapshots and, if any list changed, commits them to main, bumps the patch version, tags and releases.
-#     Nothing changed: nothing happens. The extension's daily update check reads <repo>/releases/latest.
+#     vendored snapshots and, if any list changed, bumps the patch version, builds, and only then commits the lists to
+#     main, tags and releases. Nothing changed: nothing happens. A build that fails (a new major of a package the build
+#     cannot read yet): nothing is pushed, main and the tags stay as they were, and the next run starts from there.
+#     The extension's daily update check reads <repo>/releases/latest.
 name: Release
 
 on:
@@ -75,16 +77,12 @@ jobs:
           VERSION=$(npm version patch --no-git-tag-version)
           VERSION=${VERSION#v}
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          TODAY=$(date -u +%F)
           DNR=$(node -p "require('./node_modules/@adguard/dnr-rulesets/package.json').version")
           SCR=$(node -p "require('./node_modules/@adguard/scriptlets/package.json').version")
+          echo "LISTS_COMMIT=Lists of $TODAY: @adguard/dnr-rulesets $DNR, @adguard/scriptlets $SCR (release $VERSION)" >> "$GITHUB_ENV"
           # the popup's What's new tab and the release notes read CHANGELOG.md; the release build refuses a version without its entry
-          node scripts/changelog.mjs add "$VERSION" "$(date -u +%F)" "Filter lists of $(date -u +%F) (AdGuard DNR rulesets $DNR, AdGuard Scriptlets $SCR, and the YouTube rules of AdGuard Base and uBlock Origin as of that day)."
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add package.json package-lock.json vendor/ CHANGELOG.md
-          git commit -m "Lists of $(date -u +%F): @adguard/dnr-rulesets $DNR, @adguard/scriptlets $SCR (release $VERSION)"
-          git tag "v$VERSION"
-          git push origin HEAD:main "v$VERSION"
+          node scripts/changelog.mjs add "$VERSION" "$TODAY" "Filter lists of $TODAY (AdGuard DNR rulesets $DNR, AdGuard Scriptlets $SCR, and the YouTube rules of AdGuard Base and uBlock Origin as of that day)."
 
       - name: Build
         if: env.SKIP != 'true'
@@ -99,6 +97,19 @@ jobs:
           node scripts/release-notes.mjs "$VERSION" > notes.md
           ls -l "getfran-adblock-$VERSION.zip"
           cat notes.md
+
+      # after the build, never before: on 2026-12-21 the lists were pushed and tagged first, the build could not read the
+      # new package, and main was left with a commit that did not build and a tag without a release
+      - name: Commit and tag the lists
+        if: github.ref_type != 'tag' && env.SKIP != 'true'
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add package.json package-lock.json vendor/ CHANGELOG.md
+          git commit -m "$LISTS_COMMIT"
+          git tag "v$VERSION"
+          # both or neither: main moving without its tag, or the tag without main, is the half-published state again
+          git push --atomic origin HEAD:main "v$VERSION"
 
       - name: Release
         if: env.SKIP != 'true'

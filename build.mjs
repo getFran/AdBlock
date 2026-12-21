@@ -43,23 +43,51 @@ const log = (...args) => console.log('[build]', ...args);
 const warn = (...args) => console.warn('[build] WARNING:', ...args);
 
 // ---------------------------------------------------------------------------------------------------------
-// AdGuard rulesets: each ruleset_<id>.json starts with a metadata rule (a dummy block of dummy.rule.adguard.com)
-// that carries the original filter text, the hash map and the source map. The DNR rules go to dist/ as they
-// are, without that rule; the filter text feeds the cosmetic and YouTube builds.
+// AdGuard rulesets: each ruleset_<id>.json, ruleset_0 included, starts with metadata rules: dummy blocks of
+// dummy.rule.adguard.com (they never match a request) whose metadata.chunk strings, joined in array order, are the
+// JSON of the ruleset's metadata: the original filter text, the hash map and the source map. That is the "compact
+// ruleset file format" of @adguard/dnr-converter, which the package writes since 7.0 (up to 5.0 it was one rule
+// carrying the object itself). The DNR rules go to dist/ as they are, without those rules; the filter text feeds the
+// cosmetic and YouTube builds.
+// The reader is strict on purpose: a package whose files stop looking like this must fail the build, not produce an
+// extension without filter text (no cosmetic rules, no YouTube rules) that still builds and gets released.
+
+const META_RULE_FILTER = 'dummy.rule.adguard.com';
+const isMetaRule = (rule) => Boolean(rule && rule.metadata && rule.condition && rule.condition.urlFilter === META_RULE_FILTER);
+
+function readPackageRuleset(id) {
+  const name = `ruleset_${id}`;
+  const file = path.join(PKG_DIR, name, `${name}.json`);
+  if (!fs.existsSync(file)) throw new Error(`${name} is not in @adguard/dnr-rulesets ${PKG_VERSION}`);
+  const unreadable = (why) => new Error(`${name} of @adguard/dnr-rulesets ${PKG_VERSION} ${why}: the package changed its file format, and readPackageRuleset (build.mjs) has to follow it`);
+  const all = readJson(file);
+  if (!Array.isArray(all)) throw unreadable('is not an array of rules');
+  let count = 0;
+  while (isMetaRule(all[count])) count++;
+  if (!count) throw unreadable('does not start with a metadata rule');
+  const chunks = all.slice(0, count).map((rule) => rule.metadata.chunk);
+  if (chunks.some((chunk) => typeof chunk !== 'string')) throw unreadable('has a metadata rule without a text chunk');
+  let meta;
+  try {
+    meta = JSON.parse(chunks.join(''));
+  } catch (e) {
+    throw unreadable(`has metadata chunks that do not join into JSON (${e.message})`);
+  }
+  return { meta, rules: all.slice(count), unreadable };
+}
 
 const rulesetCache = new Map();
 function readRuleset(id) {
   if (rulesetCache.has(id)) return rulesetCache.get(id);
-  const file = path.join(PKG_DIR, `ruleset_${id}`, `ruleset_${id}.json`);
-  if (!fs.existsSync(file)) throw new Error(`ruleset_${id} is not in @adguard/dnr-rulesets ${PKG_VERSION}`);
-  const rules = readJson(file);
-  const first = rules[0];
-  const isMeta = first && first.metadata && first.condition && first.condition.urlFilter === 'dummy.rule.adguard.com';
+  const { meta, rules, unreadable } = readPackageRuleset(id);
+  if (typeof meta.filterContent !== 'string' || !meta.filterContent.trim()) throw unreadable('carries no filter text in its metadata');
+  if (!rules.length) throw unreadable('has no rules after its metadata');
   const out = {
     id,
-    rules: isMeta ? rules.slice(1) : rules,
-    filterText: isMeta ? String(first.metadata.filterContent || '').replace(/\r/g, '') : '',
-    regexCount: isMeta ? first.metadata.metadata.regexpRulesCount : 0,
+    rules,
+    filterText: meta.filterContent.replace(/\r/g, ''),
+    // counted on the rules that ship: it is what Chrome's limit of 1000 counts
+    regexCount: rules.filter((rule) => rule.condition && rule.condition.regexFilter !== undefined).length,
   };
   if (id === config.youtube.adguardRuleset) out.filterText = overlayYoutube(out.filterText);
   rulesetCache.set(id, out);
@@ -98,10 +126,13 @@ function overlayYoutube(filterText) {
   return kept.join('\n') + '\n' + live.join('\n') + '\n';
 }
 
+// ruleset_0 is the catalogue: no rules, only metadata, with the name of every filter (used in the build log)
 function filterNames() {
-  const meta = readJson(path.join(PKG_DIR, 'ruleset_0', 'ruleset_0.json'));
+  const { meta, unreadable } = readPackageRuleset(0);
+  const filters = meta.additionalProperties && meta.additionalProperties.metadata && meta.additionalProperties.metadata.filters;
+  if (!Array.isArray(filters)) throw unreadable('carries no list of filters in its metadata');
   const names = {};
-  for (const f of meta[0].metadata.additionalProperties.metadata.filters) names[f.filterId] = f.name;
+  for (const f of filters) names[f.filterId] = f.name;
   return names;
 }
 
